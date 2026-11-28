@@ -125,7 +125,9 @@ pub(crate) fn compact_ls(input: &str) -> String {
         if parts.len() < 9 {
             continue;
         }
-        let perms = parts[0];
+        let Some(&perms) = parts.first() else {
+            continue;
+        };
         let is_dir = perms.starts_with('d');
         // Size is typically at index 4
         let size: u64 = parts
@@ -134,7 +136,7 @@ pub(crate) fn compact_ls(input: &str) -> String {
             .skip(1)
             .find_map(|p| p.parse().ok())
             .unwrap_or(0);
-        let name = parts[8..].join(" ");
+        let name = parts.get(8..).unwrap_or_default().join(" ");
         if is_dir {
             dirs.push(name);
         } else {
