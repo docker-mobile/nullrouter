@@ -803,6 +803,19 @@ pub struct ModelPricing {
 static PRICING_TABLE: LazyLock<BTreeMap<&'static str, ModelPricing>> =
     LazyLock::new(|| serde_json::from_str(PRICING_JSON).unwrap_or_default());
 
+impl ModelPricing {
+    /// A single blended $/1M-token rate, for cost-aware model ordering.
+    ///
+    /// Requests mix input and output tokens in different proportions, so no single
+    /// blend is exact. 70/30 mirrors a typical completion while keeping the value
+    /// cheap to compute at routing time — callers only need a comparable scalar,
+    /// not a bill.
+    #[must_use]
+    pub const fn blended_per_1m(self) -> f64 {
+        self.input * 0.7 + self.output * 0.3
+    }
+}
+
 /// Look up per-model pricing in $/1M tokens. `None` when the model is not in
 /// the table (e.g. a newly released or local model).
 #[must_use]

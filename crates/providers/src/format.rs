@@ -27,6 +27,7 @@ pub enum Format {
     CommandCode,
     GrokWeb,
     PerplexityWeb,
+    MlAi,
 }
 
 impl Format {
@@ -47,6 +48,7 @@ impl Format {
             Self::CommandCode => "commandcode",
             Self::GrokWeb => "grok-web",
             Self::PerplexityWeb => "perplexity-web",
+            Self::MlAi => "mlai",
         }
     }
 
@@ -68,6 +70,7 @@ impl Format {
             "commandcode" => Self::CommandCode,
             "grok-web" => Self::GrokWeb,
             "perplexity-web" => Self::PerplexityWeb,
+            "mlai" => Self::MlAi,
             _ => return None,
         })
     }
@@ -75,7 +78,10 @@ impl Format {
     /// Formats that always stream from the client's perspective
     /// (upstream `clientRequestedStreaming`).
     pub const fn always_streams(self) -> bool {
-        matches!(self, Self::Antigravity | Self::Gemini | Self::GeminiCli)
+        matches!(
+            self,
+            Self::Antigravity | Self::Gemini | Self::GeminiCli | Self::MlAi
+        )
     }
 }
 

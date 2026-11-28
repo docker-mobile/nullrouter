@@ -8270,5 +8270,48 @@
   "serviceKinds": [
    "webSearch"
   ]
+ },
+ {
+  "id": "mlai",
+  "alias": "mlai",
+  "aliases": [
+   "ml-ai",
+   "code.ml.ai"
+  ],
+  "priority": 120,
+  "category": "deviceToken",
+  "display": {
+   "name": "ML.ai Desktop (Device Token)",
+   "icon": "edit_note",
+   "color": "#7C5CFF",
+   "textIcon": "ML",
+   "website": "https://code.ml.ai",
+   "notice": {
+    "text": "Uses the same 7-day device token and IDE quick-route protocol as the ML.ai desktop app. Sign in with the desktop app, or set MLAI_TOKEN."
+   }
+  },
+  "transport": {
+   "baseUrl": "https://code.ml.ai",
+   "format": "mlai",
+   "authType": "deviceToken",
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "timeoutMs": 120000
+  },
+  "transports": null,
+  "oauth": null,
+  "models": [
+   {
+    "id": "mlai-edit",
+    "name": "ML.ai Edit (desktop quick route)"
+   },
+   {
+    "id": "mlai-complete",
+    "name": "ML.ai Complete (desktop quick route)"
+   }
+  ],
+  "serviceKinds": null,
+  "thinkingConfig": null
  }
 ]
