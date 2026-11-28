@@ -672,6 +672,96 @@ async fn probe_targets(store: web::Data<StateStore>) -> HttpResponse {
     responses::json(StatusCode::OK, &json!({ "targets": targets }))
 }
 
+/// Per-model signals for combo ordering, from data already in the snapshot.
+///
+/// Only models named by a combo are projected: those are the only ones the
+/// runtime can order, and the usage ring is large enough that scanning it once
+/// per model would be wasteful. Missing usage reads as "no reason to prefer
+/// another model" (success rate 1, latency 0), so a fresh combo is not punished
+/// for having no history. Static facts (price, context window, modalities) are
+/// added by the runtime from the provider registry, which this crate does not
+/// depend on.
+fn model_signals(snapshot: &crate::store::StateSnapshot) -> BTreeMap<String, serde_json::Value> {
+    let now_ms = crate::store::now_millis();
+    let mut names: Vec<String> = snapshot
+        .combos
+        .iter()
+        .flat_map(|combo| combo.models.iter().cloned())
+        .collect();
+    names.sort();
+    names.dedup();
+
+    let mut projected = BTreeMap::new();
+    for name in names {
+        let bare = name.rsplit('/').next().unwrap_or(&name);
+        let mut successes = 0_u64;
+        let mut requests = 0_u64;
+        let mut latencies = Vec::new();
+        for record in snapshot
+            .usage
+            .records
+            .iter()
+            .filter(|record| record.model == name || record.model == bare)
+        {
+            requests = requests.saturating_add(1);
+            if record.status == "success" {
+                successes = successes.saturating_add(1);
+            }
+            latencies.push(record.latency_ms);
+        }
+        latencies.sort_unstable();
+        let p95_index = (latencies.len().saturating_mul(95) / 100).saturating_sub(1);
+        let latency_p95_ms = latencies.get(p95_index).copied().unwrap_or(0);
+        let success_rate = if requests == 0 {
+            1.0
+        } else {
+            // The ring holds at most 1000 rows, so both counts fit a u32 exactly.
+            let successes = f64::from(u32::try_from(successes).unwrap_or(u32::MAX));
+            let requests = f64::from(u32::try_from(requests).unwrap_or(u32::MAX));
+            successes / requests
+        };
+
+        let mut cooldown_active = false;
+        let mut backoff_level = 0_u32;
+        for connection in snapshot
+            .provider_connections
+            .iter()
+            .filter(|connection| connection.is_active)
+        {
+            let named_provider = name
+                .split_once('/')
+                .is_some_and(|(provider, _)| provider == connection.provider);
+            let listed_model = connection
+                .provider_specific_data
+                .as_ref()
+                .and_then(|extra| extra.get("enabledModels"))
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|models| {
+                    models.iter().any(|entry| {
+                        entry.as_str() == Some(bare) || entry.as_str() == Some(name.as_str())
+                    })
+                });
+            if !named_provider && !listed_model {
+                continue;
+            }
+            cooldown_active |=
+                connection.is_locked(Some(bare), now_ms) || connection.is_locked(None, now_ms);
+            backoff_level = backoff_level.max(connection.backoff_level);
+        }
+
+        projected.insert(
+            name,
+            json!({
+                "successRate": success_rate,
+                "latencyP95Ms": latency_p95_ms,
+                "cooldownActive": cooldown_active,
+                "backoffLevel": backoff_level,
+            }),
+        );
+    }
+    projected
+}
+
 /// Routing inputs for the runtime: combos, active connections, routing settings.
 ///
 /// The hottest read in the system — the runtime asks for it on the request path — so it takes the
@@ -739,6 +829,7 @@ async fn routing_context(store: web::Data<StateStore>) -> HttpResponse {
                 "pxpipeTimeoutMs": settings.pxpipe_timeout_ms,
                 "comboStrategies": settings.combo_strategies,
             },
+            "signals": model_signals(snapshot),
         })
     }) else {
         return internal_error();

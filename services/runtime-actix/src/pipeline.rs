@@ -29,7 +29,9 @@ use nullrouter_translate::state::Clock;
 use nullrouter_translate::{RequestRoute, StreamState, translate_request};
 use serde_json::Value;
 
-use crate::combo::{self, ComboStrategy, RotationState};
+use crate::combo::{
+    ComboStrategy, OrderingContext, RequestFeatures, RotationState, ordered_models_with_signals,
+};
 use crate::fusion;
 use crate::responses;
 use crate::state_client::{Selection, StateClient, UsageReport};
@@ -466,7 +468,13 @@ impl Runtime {
         if context.pxpipe.is_none() {
             context.pxpipe = Some(self.pxpipe_settings().await);
         }
-        let resolved = self.resolve_targets(&context.requested_model).await;
+        // Modality hints are read once, before resolution: every combo attempt sees
+        // the same request, and a capacity combo has to know whether the body carries
+        // an image before it picks which model to try first.
+        let features = RequestFeatures::from_body(&context.body);
+        let resolved = self
+            .resolve_targets_with_features(&context.requested_model, &features)
+            .await;
         if resolved.strategy == ComboStrategy::Fusion && resolved.targets.len() > 1 {
             return self
                 .execute_fusion(&context, &resolved.targets, resolved.tuning)
@@ -1141,6 +1149,19 @@ impl Runtime {
     /// combo is a fallback for the ones before it. The strategy comes back too,
     /// because `fusion` asks all of them at once rather than in turn.
     async fn resolve_targets(&self, requested: &str) -> ResolvedTargets {
+        self.resolve_targets_with_features(requested, &RequestFeatures::default())
+            .await
+    }
+
+    /// [`Self::resolve_targets`] with the inbound request's modality hints.
+    ///
+    /// The narrow wrapper stays so the inspector and non-chat callers, which have
+    /// no chat body, keep the same signature and simply see no task-fit signal.
+    async fn resolve_targets_with_features(
+        &self,
+        requested: &str,
+        features: &RequestFeatures,
+    ) -> ResolvedTargets {
         let parsed = model::parse_model(requested);
         if !parsed.is_alias {
             let mut targets: Vec<model::ModelTarget> = parsed
@@ -1194,8 +1215,17 @@ impl Runtime {
                     entry.panel_hard_timeout_ms,
                 )
             });
-            let ordered =
-                combo::ordered_models(&combo.models, &combo.name, strategy, sticky, &self.rotation);
+            let ordered = ordered_models_with_signals(
+                &combo.models,
+                &combo.name,
+                strategy,
+                sticky,
+                &self.rotation,
+                &OrderingContext {
+                    signals: &context.signals,
+                    features,
+                },
+            );
             let targets: Vec<model::ModelTarget> = ordered
                 .iter()
                 .map(|entry| {

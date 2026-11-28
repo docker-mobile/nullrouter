@@ -627,3 +627,116 @@ async fn an_override_carrying_only_tuning_leaves_the_strategy_alone() -> TestRes
     assert!(calls > 2, "fusion still applies, saw {calls} calls");
     Ok(())
 }
+
+// ── signal-driven ordering ────────────────────────────────────────────────────
+
+/// State declaring a combo with a strategy and per-model signals.
+async fn combo_state_with_signals(
+    provider_base: &str,
+    models: &[&str],
+    strategy: &str,
+    signals: Value,
+) -> FakeServer {
+    let credentials = json!({
+        "status": "selected",
+        "credentials": {
+            "connectionId": "conn_combo",
+            "connectionName": "combo",
+            "apiKey": "sk-combo",
+            "providerSpecificData": { "baseUrl": provider_base },
+        },
+    });
+    let routing = json!({
+        "combos": [{ "id": "c1", "name": "panel", "kind": null, "models": models }],
+        "connections": [],
+        "settings": { "comboStrategy": strategy },
+        "signals": signals,
+    });
+    FakeServer::start(vec![
+        (
+            "/internal/v1/credentials/select",
+            Reply::json(credentials.to_string()),
+        ),
+        ("/internal/v1/credentials/clear-error", Reply::json("{}")),
+        ("/internal/v1/credentials/unavailable", Reply::json("{}")),
+        ("/internal/v1/usage", Reply::json(r#"{"ok":true}"#)),
+        (
+            "/internal/v1/keys/gate",
+            Reply::json(r#"{"requireApiKey":false,"valid":false,"active":false}"#),
+        ),
+        (
+            "/internal/v1/routing-context",
+            Reply::json(routing.to_string()),
+        ),
+    ])
+    .await
+}
+
+/// The upstream model id the provider saw on its first chat call.
+fn first_dispatch_model(provider: &FakeServer) -> String {
+    chat_bodies(provider)
+        .first()
+        .and_then(|body| body.get("model"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[actix_web::test]
+async fn cost_optimized_dispatches_the_cheaper_model_first() -> TestResult {
+    // A state-provided cost signal must reach the ordering, not be parsed and
+    // ignored. The first model answering ends the chain, so the dispatch id is
+    // the observable proof of which model led.
+    let provider = FakeServer::start(vec![("/chat/completions", completion("answer"))]).await;
+    let state = combo_state_with_signals(
+        &provider.base_url(),
+        &["openai-compatible-a/expensive", "openai-compatible-b/cheap"],
+        "cost-optimized",
+        json!({
+            "openai-compatible-a/expensive": { "costPer1m": 12.0 },
+            "openai-compatible-b/cheap": { "costPer1m": 0.2 },
+        }),
+    )
+    .await;
+
+    let response = post(
+        &state.addr_string(),
+        "/v1/chat/completions",
+        r#"{"model":"panel","messages":[{"role":"user","content":"ping"}]}"#,
+    )
+    .await?;
+    assert_eq!(response.status, StatusCode::OK, "body: {}", response.body);
+    assert_eq!(first_dispatch_model(&provider), "cheap");
+    Ok(())
+}
+
+#[actix_web::test]
+async fn capacity_promotes_a_vision_model_for_an_image_request() -> TestResult {
+    // Text keeps the configured order; an image must promote the model whose
+    // signal says it can read images, with the other model retained as fallback.
+    let provider = FakeServer::start(vec![("/chat/completions", completion("answer"))]).await;
+    let signals = json!({
+        "openai-compatible-a/plain": { "vision": false },
+        "openai-compatible-b/visual": { "vision": true },
+    });
+    let state = combo_state_with_signals(
+        &provider.base_url(),
+        &["openai-compatible-a/plain", "openai-compatible-b/visual"],
+        "capacity",
+        signals,
+    )
+    .await;
+
+    let response = post(
+        &state.addr_string(),
+        "/v1/chat/completions",
+        r#"{"model":"panel","messages":[{"role":"user","content":[
+            {"type":"text","text":"what is here"},
+            {"type":"image_url","image_url":{"url":"data:image/png;base64,AA"}}
+        ]}]}"#,
+    )
+    .await?;
+    assert_eq!(response.status, StatusCode::OK, "body: {}", response.body);
+    assert_eq!(first_dispatch_model(&provider), "visual");
+    Ok(())
+}

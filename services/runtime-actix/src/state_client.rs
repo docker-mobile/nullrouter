@@ -4,11 +4,14 @@
 //! state service; the runtime reaches them over loopback HTTP so the two
 //! services stay independently deployable.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use nullrouter_execute::Credentials;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::combo::ModelSignal;
 
 /// Default loopback address of `nullrouter-state`.
 const DEFAULT_STATE_ADDR: &str = "127.0.0.1:20134";
@@ -64,6 +67,13 @@ pub(crate) struct RoutingContext {
     pub connections: Vec<ConnectionSummary>,
     #[serde(default)]
     pub settings: RoutingSettings,
+    /// Live per-model signals projected from state's usage log and connections.
+    ///
+    /// Older state services do not send this field; the empty map means "no
+    /// reason to prefer one model over another", which keeps every ordering at
+    /// its configured default.
+    #[serde(default)]
+    pub signals: BTreeMap<String, ModelSignal>,
 }
 
 /// A combo: one name fronting several models.

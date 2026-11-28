@@ -216,8 +216,10 @@ const MAX_TRANSLATOR_LOG_BYTES: usize = 1024 * 1024;
 impl ProviderConnection {
     /// `true` when this connection is cooling down for `model`.
     ///
-    /// The account-level lock applies to every model.
-    fn is_locked(&self, model: Option<&str>, now_ms: u64) -> bool {
+    /// The account-level lock applies to every model. Visible to `internal` so
+    /// the routing-context projection can report cooldowns without copying the
+    /// whole snapshot.
+    pub(crate) fn is_locked(&self, model: Option<&str>, now_ms: u64) -> bool {
         let expiry = model
             .and_then(|model| self.model_locks.get(model))
             .or_else(|| self.model_locks.get(MODEL_LOCK_ALL));
@@ -312,7 +314,7 @@ pub(crate) struct CredentialUpdate {
 }
 
 /// Milliseconds since the Unix epoch.
-fn now_millis() -> u64 {
+pub(crate) fn now_millis() -> u64 {
     u64::try_from(current_millis()).unwrap_or(u64::MAX)
 }
 
