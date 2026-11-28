@@ -5,6 +5,21 @@
 //! execution half — actually calling each model and deciding whether a failure
 //! warrants advancing — lives in [`crate::pipeline`].
 //!
+//! Three signal substitutions, stated here once and relied on by the reset pair
+//! and `lkgp`. `OmniRoute`'s reset-aware and reset-window orderings read
+//! per-connection quota snapshots — percent used plus a reset timestamp from the
+//! provider's quota endpoint. The signals this runtime orders on ([`ModelSignal`],
+//! projected by state) carry no reset timestamp, so both arms ride the cooldown
+//! ladder the store climbs on quota failures: each backoff level pairs with a
+//! longer cooldown, so a lighter `backoff_level` reads as the sooner quota relief,
+//! and `cooldown_active` says a reset has not landed yet. `OmniRoute`'s `lkgp`
+//! reads a record the success path persists in its database; the ordering module
+//! has no completion hook, so `LastKnownGood` keeps its own per-combo record of
+//! the model it last led with and honors it only while that model's live signal
+//! still reads healthy — a failure signal displaces the record onto the
+//! healthiest survivor, and `success_rate` (the projection of state's usage log)
+//! is the closest standing signal for "what last succeeded".
+//!
 //! Before this existed a combo resolved to `models.first()` and stopped there. A
 //! user who built a round-robin combo got neither rotation nor fallback, and was
 //! told nothing: the first model answered every request, and if it was down the
@@ -22,10 +37,16 @@ use serde::{Deserialize, Serialize};
 
 /// How a combo picks among its models.
 ///
-/// Own brand: `NullRouter` ships the Rust/Pingora equivalents of `OmniRoute`'s
-/// `19` strategies and 9Router's `capacity` adapter, but in zero-copy style.
-/// Every variant now has a real ordering; the ones that need no shared cursor are
-/// pure functions of their signals and the request's features.
+/// Own brand: `NullRouter` covers 12 of `OmniRoute`'s 19 public strategies
+/// (`ROUTING_STRATEGY_VALUES`) plus its internal `quota-share` and 9Router's
+/// `capacity` adapter, in zero-copy style. `priority` and `fill-first` collapse
+/// into [`Self::Fallback`], `p2c` and `least-used` share [`Self::P2c`], and the
+/// seven not yet ported — `random`, `strict-random`, `context-relay`,
+/// `context-optimized`, `cache-optimized`, `headroom`, `pipeline` — read as
+/// [`Self::Fallback`] in [`Self::from_settings`]. Every variant has a real
+/// ordering; the ones that need no shared cursor are pure functions of their
+/// signals and the request's features. The reset pair substitutes the cooldown
+/// ladder for the quota snapshots its upstream reads — see the module header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ComboStrategy {
     /// Try models in their configured order.
@@ -46,6 +67,15 @@ pub(crate) enum ComboStrategy {
     Auto,
     /// Capacity: auto-float vision/pdf capable model (port of 9Router `capacity`).
     Capacity,
+    /// Reset-aware: soonest quota relief among healthy connections first
+    /// (port of `OmniRoute` `reset-aware`).
+    ResetAware,
+    /// Reset-window: connections whose quota is free lead, then lighter cooldown
+    /// ladders — no health screen (port of `OmniRoute` `reset-window`).
+    ResetWindow,
+    /// Last-known-good: stick to the model this combo last led with while its
+    /// signal stays healthy (port of `OmniRoute` `lkgp`).
+    LastKnownGood,
 }
 
 impl ComboStrategy {
@@ -62,6 +92,11 @@ impl ComboStrategy {
             Some("quota-share" | "quota_share") => Self::QuotaShare,
             Some("auto") => Self::Auto,
             Some("capacity") => Self::Capacity,
+            Some("reset-aware") => Self::ResetAware,
+            // `weekly-reset` and `reset-window-order` are the reference's
+            // `normalizeRoutingStrategy` aliases for `reset-window`.
+            Some("reset-window" | "weekly-reset" | "reset-window-order") => Self::ResetWindow,
+            Some("lkgp") => Self::LastKnownGood,
             _ => Self::Fallback,
         }
     }
@@ -79,6 +114,9 @@ impl ComboStrategy {
             Self::QuotaShare => "quota-share",
             Self::Auto => "auto",
             Self::Capacity => "capacity",
+            Self::ResetAware => "reset-aware",
+            Self::ResetWindow => "reset-window",
+            Self::LastKnownGood => "lkgp",
         }
     }
 }
@@ -434,15 +472,18 @@ struct Rotation {
     models: Vec<String>,
 }
 
-/// Both pieces of per-combo state live behind one lock.
+/// All per-combo state lives behind one lock.
 ///
 /// The cursor is round-robin's, the counters are P2C's and quota-share's load
-/// estimate. Keeping them together means neither strategy needs a second lock;
-/// every other strategy stays lock-free and only reads the immutable atomic tick.
+/// estimate, and `last_good` is LastKnownGood's sticky record. Keeping them
+/// together means each strategy needs no second lock; the remaining strategies
+/// stay lock-free and only read the immutable atomic tick.
 #[derive(Debug, Default)]
 struct RotationData {
     cursors: HashMap<String, Rotation>,
     counters: HashMap<String, u32>,
+    /// The model LastKnownGood last led with, one record per combo.
+    last_good: HashMap<String, String>,
 }
 
 /// Per-combo rotation cursors and load counters, shared across requests.
@@ -759,6 +800,123 @@ fn quota_order(
     ordered
 }
 
+/// Reset-aware: soonest quota relief among healthy connections first.
+///
+/// Unhealthy connections follow their healthy peers in configured order — the
+/// fallback chain never shortens for an efficiency win. Among the healthy, a
+/// lighter cooldown ladder reads as the sooner reset; see the module header for
+/// the signal substitution.
+fn reset_aware_order(models: &[String], signals: &BTreeMap<String, ModelSignal>) -> Vec<String> {
+    let mut rows: Vec<(usize, String, bool, u32)> = models
+        .iter()
+        .enumerate()
+        .map(|(index, model)| {
+            let signal = effective_signal(model, signals);
+            (
+                index,
+                model.clone(),
+                signal.is_healthy(),
+                signal.backoff_level,
+            )
+        })
+        .collect();
+    rows.sort_by(|left, right| {
+        u8::from(!left.2)
+            .cmp(&u8::from(!right.2))
+            .then_with(|| left.3.cmp(&right.3))
+            .then_with(|| left.0.cmp(&right.0))
+    });
+    rows.into_iter().map(|(_, model, _, _)| model).collect()
+}
+
+/// Reset-window: connections whose quota is free lead, then lighter ladders.
+///
+/// Unlike [`reset_aware_order`] there is no health screen: the reference orders
+/// raw reset timestamps and lets the execution half screen failures, so a
+/// degraded-but-uncooled connection still outranks a healthy one whose ladder is
+/// deep. Equal keys keep the configured order — the leading tie-band rotation
+/// the reference runs would invent a preference from all-neutral signals, which
+/// this module's neutrality rule forbids.
+fn reset_window_order(models: &[String], signals: &BTreeMap<String, ModelSignal>) -> Vec<String> {
+    let mut rows: Vec<(usize, String, bool, u32)> = models
+        .iter()
+        .enumerate()
+        .map(|(index, model)| {
+            let signal = effective_signal(model, signals);
+            (
+                index,
+                model.clone(),
+                !signal.cooldown_active,
+                signal.backoff_level,
+            )
+        })
+        .collect();
+    rows.sort_by(|left, right| {
+        u8::from(!left.2)
+            .cmp(&u8::from(!right.2))
+            .then_with(|| left.3.cmp(&right.3))
+            .then_with(|| left.0.cmp(&right.0))
+    });
+    rows.into_iter().map(|(_, model, _, _)| model).collect()
+}
+
+/// Last-known-good: stick to the model this combo last led with.
+///
+/// The record is honored only while the leader's own signal still reads healthy
+/// — the pipeline marks a failing model with a cooldown and a decayed success
+/// rate, and the record is displaced exactly when its signal announces that.
+/// Displacement picks the healthiest remaining connection by `success_rate`,
+/// with the configured index breaking ties. A record naming a model that left
+/// the combo is discarded; a poisoned lock degrades to the configured order.
+fn lkgp_order(
+    models: &[String],
+    combo: &str,
+    signals: &BTreeMap<String, ModelSignal>,
+    rotation: &RotationState,
+) -> Vec<String> {
+    let Ok(mut data) = rotation.inner.lock() else {
+        return models.to_vec();
+    };
+    let recorded = data
+        .last_good
+        .get(combo)
+        .cloned()
+        .filter(|leader| models.iter().any(|model| model == leader))
+        .filter(|leader| effective_signal(leader, signals).is_healthy());
+    let leader = recorded.or_else(|| {
+        models
+            .iter()
+            .enumerate()
+            .map(|(index, model)| (index, model.clone(), effective_signal(model, signals)))
+            .filter(|(_, _, signal)| signal.is_healthy())
+            .min_by(|left, right| {
+                right
+                    .2
+                    .success_rate
+                    .total_cmp(&left.2.success_rate)
+                    .then_with(|| left.0.cmp(&right.0))
+            })
+            .map(|(_, model, _)| model)
+    });
+    match leader {
+        Some(leader) => {
+            let mut ordered = Vec::with_capacity(models.len());
+            ordered.push(leader.clone());
+            for model in models {
+                if model != &leader {
+                    ordered.push(model.clone());
+                }
+            }
+            data.last_good.insert(combo.to_owned(), leader);
+            ordered
+        }
+        None => {
+            data.last_good.remove(combo);
+            models.to_vec()
+        }
+    }
+}
+
 /// Promote a model that can read the attachment, when the request has one.
 /// Without such content — and when no model is capable — the configured order
 /// stands. The capable set is kept in configured order so the tie-break is the
@@ -879,8 +1037,11 @@ pub(crate) fn ordered_models_with_signals(
         ComboStrategy::P2c => p2c_order(models, combo, rotation.next_seed(combo), rotation),
         ComboStrategy::QuotaShare => quota_order(models, rotation.next_seed(combo), inputs.signals),
         ComboStrategy::CostOptimized => cost_order(models, inputs.signals),
+        ComboStrategy::ResetAware => reset_aware_order(models, inputs.signals),
+        ComboStrategy::ResetWindow => reset_window_order(models, inputs.signals),
         ComboStrategy::Capacity => capacity_order(models, inputs.signals, inputs.features),
         ComboStrategy::Auto => auto_order(models, inputs.signals, inputs.features),
+        ComboStrategy::LastKnownGood => lkgp_order(models, combo, inputs.signals, rotation),
     }
 }
 
@@ -1038,6 +1199,11 @@ mod tests {
             (Some("cost-optimized"), ComboStrategy::CostOptimized),
             (Some("cheap"), ComboStrategy::CostOptimized),
             (Some("quota-share"), ComboStrategy::QuotaShare),
+            (Some("reset-aware"), ComboStrategy::ResetAware),
+            (Some("reset-window"), ComboStrategy::ResetWindow),
+            (Some("weekly-reset"), ComboStrategy::ResetWindow),
+            (Some("reset-window-order"), ComboStrategy::ResetWindow),
+            (Some("lkgp"), ComboStrategy::LastKnownGood),
             (Some("auto"), ComboStrategy::Auto),
             (Some("capacity"), ComboStrategy::Capacity),
         ];
@@ -1158,6 +1324,9 @@ mod tests {
             ComboStrategy::P2c,
             ComboStrategy::CostOptimized,
             ComboStrategy::QuotaShare,
+            ComboStrategy::ResetAware,
+            ComboStrategy::ResetWindow,
+            ComboStrategy::LastKnownGood,
             ComboStrategy::Capacity,
             ComboStrategy::Auto,
         ] {
@@ -1548,5 +1717,440 @@ mod tests {
     fn seeded_variation_is_stable_per_hash() {
         assert_eq!(stable_hash("combo"), stable_hash("combo"));
         assert_ne!(stable_hash("combo"), stable_hash("other"));
+    }
+
+    #[test]
+    fn strategy_names_stay_in_sync_with_the_settings_table() {
+        let declared: [(ComboStrategy, &str); 12] = [
+            (ComboStrategy::Fallback, "fallback"),
+            (ComboStrategy::RoundRobin, "round-robin"),
+            (ComboStrategy::Fusion, "fusion"),
+            (ComboStrategy::Weighted, "weighted"),
+            (ComboStrategy::P2c, "p2c"),
+            (ComboStrategy::CostOptimized, "cost-optimized"),
+            (ComboStrategy::QuotaShare, "quota-share"),
+            (ComboStrategy::Auto, "auto"),
+            (ComboStrategy::Capacity, "capacity"),
+            (ComboStrategy::ResetAware, "reset-aware"),
+            (ComboStrategy::ResetWindow, "reset-window"),
+            (ComboStrategy::LastKnownGood, "lkgp"),
+        ];
+        for (strategy, name) in declared {
+            assert_eq!(strategy.as_str(), name);
+        }
+    }
+
+    #[test]
+    fn reset_aware_orders_the_soonest_quota_relief_among_healthy_connections() {
+        let list = models(&["synthetic/heavy", "synthetic/light", "synthetic/cooling"]);
+        let map = with_signal(
+            with_signal(
+                with_signal(
+                    signals(),
+                    "synthetic/heavy",
+                    ModelSignal {
+                        backoff_level: 3,
+                        ..ModelSignal::default()
+                    },
+                ),
+                "synthetic/light",
+                ModelSignal {
+                    backoff_level: 1,
+                    ..ModelSignal::default()
+                },
+            ),
+            "synthetic/cooling",
+            ModelSignal {
+                cooldown_active: true,
+                ..ModelSignal::default()
+            },
+        );
+        let order = ordered_with(
+            &list,
+            "combo",
+            ComboStrategy::ResetAware,
+            1,
+            &RotationState::new(),
+            &map,
+            &RequestFeatures::default(),
+        );
+        assert_eq!(
+            order,
+            models(&["synthetic/light", "synthetic/heavy", "synthetic/cooling"]),
+            "healthy first by the lightest ladder; the cooling one is a fallback too"
+        );
+        assert_eq!(order.len(), 3, "reset-aware must not drop fallbacks");
+    }
+
+    #[test]
+    fn reset_aware_rides_quota_pressure_before_raw_performance() {
+        let list = models(&["synthetic/star", "synthetic/fresh"]);
+        let map = with_signal(
+            with_signal(
+                signals(),
+                "synthetic/star",
+                ModelSignal {
+                    success_rate: 1.0,
+                    backoff_level: 2,
+                    ..ModelSignal::default()
+                },
+            ),
+            "synthetic/fresh",
+            ModelSignal {
+                success_rate: 0.6,
+                ..ModelSignal::default()
+            },
+        );
+        let order = ordered_with(
+            &list,
+            "combo",
+            ComboStrategy::ResetAware,
+            1,
+            &RotationState::new(),
+            &map,
+            &RequestFeatures::default(),
+        );
+        assert_eq!(
+            first(&order),
+            "synthetic/fresh",
+            "a lighter ladder leads even when the other model performs better"
+        );
+    }
+
+    #[test]
+    fn the_reset_pair_keeps_the_configured_order_for_equal_signals() {
+        let list = models(&["synthetic/a", "synthetic/b", "synthetic/c"]);
+        let rotation = RotationState::new();
+        for strategy in [ComboStrategy::ResetAware, ComboStrategy::ResetWindow] {
+            assert_eq!(
+                ordered_with(
+                    &list,
+                    "combo",
+                    strategy,
+                    1,
+                    &rotation,
+                    &signals(),
+                    &RequestFeatures::default(),
+                ),
+                list,
+                "neutral signals must not invent a reset preference"
+            );
+        }
+    }
+
+    #[test]
+    fn reset_window_and_reset_aware_disagree_on_a_degraded_connection() {
+        let list = models(&["synthetic/degraded", "synthetic/laddered", "synthetic/free"]);
+        let map = with_signal(
+            with_signal(
+                with_signal(
+                    signals(),
+                    "synthetic/degraded",
+                    ModelSignal {
+                        success_rate: 0.4,
+                        ..ModelSignal::default()
+                    },
+                ),
+                "synthetic/laddered",
+                ModelSignal {
+                    backoff_level: 4,
+                    ..ModelSignal::default()
+                },
+            ),
+            "synthetic/free",
+            ModelSignal::default(),
+        );
+        let rotation = RotationState::new();
+        let reset_aware = ordered_with(
+            &list,
+            "combo",
+            ComboStrategy::ResetAware,
+            1,
+            &rotation,
+            &map,
+            &RequestFeatures::default(),
+        );
+        assert_eq!(
+            reset_aware,
+            models(&["synthetic/free", "synthetic/laddered", "synthetic/degraded"]),
+            "the health screen trails a degraded connection however free its quota"
+        );
+        let reset_window = ordered_with(
+            &list,
+            "combo",
+            ComboStrategy::ResetWindow,
+            1,
+            &rotation,
+            &map,
+            &RequestFeatures::default(),
+        );
+        assert_eq!(
+            reset_window,
+            models(&["synthetic/degraded", "synthetic/free", "synthetic/laddered"]),
+            "reset-window drops the health screen: the uncooled pair lead by ladder"
+        );
+    }
+
+    #[test]
+    fn reset_window_places_cooling_connections_by_their_earliest_unlock() {
+        let list = models(&["synthetic/late", "synthetic/soon"]);
+        let map = with_signal(
+            with_signal(
+                signals(),
+                "synthetic/late",
+                ModelSignal {
+                    cooldown_active: true,
+                    backoff_level: 4,
+                    ..ModelSignal::default()
+                },
+            ),
+            "synthetic/soon",
+            ModelSignal {
+                cooldown_active: true,
+                backoff_level: 1,
+                ..ModelSignal::default()
+            },
+        );
+        let order = ordered_with(
+            &list,
+            "combo",
+            ComboStrategy::ResetWindow,
+            1,
+            &RotationState::new(),
+            &map,
+            &RequestFeatures::default(),
+        );
+        assert_eq!(
+            order,
+            models(&["synthetic/soon", "synthetic/late"]),
+            "the lighter ladder unlocks first, so it leads even while both cool"
+        );
+        assert_eq!(order.len(), 2, "a cooling model is still a fallback");
+    }
+
+    #[test]
+    fn lkgp_sticks_to_its_leader_until_that_leader_fails() {
+        let list = models(&["synthetic/a", "synthetic/b", "synthetic/c"]);
+        let rotation = RotationState::new();
+        let warm = with_signal(
+            with_signal(
+                with_signal(
+                    signals(),
+                    "synthetic/a",
+                    ModelSignal {
+                        success_rate: 1.0,
+                        ..ModelSignal::default()
+                    },
+                ),
+                "synthetic/b",
+                ModelSignal {
+                    success_rate: 0.7,
+                    ..ModelSignal::default()
+                },
+            ),
+            "synthetic/c",
+            ModelSignal {
+                success_rate: 0.6,
+                ..ModelSignal::default()
+            },
+        );
+        let chosen = ordered_with(
+            &list,
+            "combo",
+            ComboStrategy::LastKnownGood,
+            1,
+            &rotation,
+            &warm,
+            &RequestFeatures::default(),
+        );
+        assert_eq!(
+            first(&chosen),
+            "synthetic/a",
+            "the strongest performer is recorded and leads"
+        );
+        assert_eq!(chosen, list, "leading from the head keeps the order intact");
+        // A competitor overtakes while the leader's signal is decayed but still
+        // healthy: stickiness holds where re-ranking from scratch would switch.
+        let hotter = with_signal(
+            with_signal(
+                warm.clone(),
+                "synthetic/a",
+                ModelSignal {
+                    success_rate: 0.9,
+                    ..ModelSignal::default()
+                },
+            ),
+            "synthetic/c",
+            ModelSignal {
+                success_rate: 1.0,
+                ..ModelSignal::default()
+            },
+        );
+        let sticky = ordered_with(
+            &list,
+            "combo",
+            ComboStrategy::LastKnownGood,
+            1,
+            &rotation,
+            &hotter,
+            &RequestFeatures::default(),
+        );
+        assert_eq!(
+            first(&sticky),
+            "synthetic/a",
+            "the recorded leader is honored while its signal stays healthy"
+        );
+        // The leader fails and the state service marks it cooling: the record
+        // is displaced onto the healthiest survivor.
+        let cooled = with_signal(
+            warm,
+            "synthetic/a",
+            ModelSignal {
+                success_rate: 1.0,
+                cooldown_active: true,
+                ..ModelSignal::default()
+            },
+        );
+        let displaced = ordered_with(
+            &list,
+            "combo",
+            ComboStrategy::LastKnownGood,
+            1,
+            &rotation,
+            &cooled,
+            &RequestFeatures::default(),
+        );
+        assert_eq!(
+            first(&displaced),
+            "synthetic/b",
+            "the healthiest survivor takes over after the leader failed"
+        );
+        assert_eq!(
+            displaced,
+            models(&["synthetic/b", "synthetic/a", "synthetic/c"]),
+            "promotion preserves the configured order behind the new leader"
+        );
+    }
+
+    #[test]
+    fn lkgp_with_no_history_leads_with_the_configured_head() {
+        let list = models(&["synthetic/a", "synthetic/b", "synthetic/c"]);
+        let rotation = RotationState::new();
+        let first_order = ordered_with(
+            &list,
+            "combo",
+            ComboStrategy::LastKnownGood,
+            1,
+            &rotation,
+            &signals(),
+            &RequestFeatures::default(),
+        );
+        assert_eq!(
+            first_order, list,
+            "all-neutral signals pick the head by tie, inventing no preference"
+        );
+        // The recorded head keeps the combo pinned while it stays healthy.
+        let again = ordered_with(
+            &list,
+            "combo",
+            ComboStrategy::LastKnownGood,
+            1,
+            &rotation,
+            &signals(),
+            &RequestFeatures::default(),
+        );
+        assert_eq!(again, list);
+    }
+
+    #[test]
+    fn lkgp_with_everything_unhealthy_returns_the_configured_order() {
+        let list = models(&["synthetic/a", "synthetic/b"]);
+        let rotation = RotationState::new();
+        let all_cooling = with_signal(
+            with_signal(
+                signals(),
+                "synthetic/a",
+                ModelSignal {
+                    cooldown_active: true,
+                    ..ModelSignal::default()
+                },
+            ),
+            "synthetic/b",
+            ModelSignal {
+                cooldown_active: true,
+                ..ModelSignal::default()
+            },
+        );
+        let order = ordered_with(
+            &list,
+            "combo",
+            ComboStrategy::LastKnownGood,
+            1,
+            &rotation,
+            &all_cooling,
+            &RequestFeatures::default(),
+        );
+        assert_eq!(order, list, "nothing healthy: the configured chain stands");
+        // The first connection to recover is promoted from a cold start.
+        let recovered = with_signal(all_cooling, "synthetic/b", ModelSignal::default());
+        let after = ordered_with(
+            &list,
+            "combo",
+            ComboStrategy::LastKnownGood,
+            1,
+            &rotation,
+            &recovered,
+            &RequestFeatures::default(),
+        );
+        assert_eq!(
+            first(&after),
+            "synthetic/b",
+            "the sole healthy connection is the only known good"
+        );
+    }
+
+    #[test]
+    fn lkgp_forgets_a_leader_that_left_the_combo() {
+        let rotation = RotationState::new();
+        let before = models(&["synthetic/a", "synthetic/b"]);
+        let warm = with_signal(
+            with_signal(
+                signals(),
+                "synthetic/a",
+                ModelSignal {
+                    success_rate: 1.0,
+                    ..ModelSignal::default()
+                },
+            ),
+            "synthetic/b",
+            ModelSignal {
+                success_rate: 0.7,
+                ..ModelSignal::default()
+            },
+        );
+        let _ = ordered_with(
+            &before,
+            "combo",
+            ComboStrategy::LastKnownGood,
+            1,
+            &rotation,
+            &warm,
+            &RequestFeatures::default(),
+        );
+        let after = models(&["synthetic/x", "synthetic/y"]);
+        let order = ordered_with(
+            &after,
+            "combo",
+            ComboStrategy::LastKnownGood,
+            1,
+            &rotation,
+            &signals(),
+            &RequestFeatures::default(),
+        );
+        assert_eq!(
+            order,
+            models(&["synthetic/x", "synthetic/y"]),
+            "a record naming a departed model is discarded, not promoted"
+        );
     }
 }
