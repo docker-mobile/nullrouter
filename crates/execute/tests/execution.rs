@@ -207,7 +207,7 @@ async fn claude_upstream_is_translated_for_an_openai_client() {
             serde_json::from_str(payload).ok()
         })
         .collect();
-    assert!(!chunks.is_empty());
+    assert_ne!(chunks, Vec::<Value>::new());
     assert!(
         chunks
             .iter()

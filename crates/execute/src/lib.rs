@@ -61,6 +61,7 @@ pub const fn is_format_supported(format: Format) -> bool {
             | Format::Antigravity
             | Format::Cursor
             | Format::Kiro
+            | Format::MlAi
     )
 }
 

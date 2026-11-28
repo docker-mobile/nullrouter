@@ -20,6 +20,7 @@ pub(crate) mod codex;
 pub mod cursor;
 pub(crate) mod grok_web;
 pub(crate) mod kiro;
+pub(crate) mod mlai;
 pub(crate) mod perplexity_web;
 pub(crate) mod session;
 
@@ -68,6 +69,16 @@ fn now_millis() -> u128 {
 pub(crate) fn envelope(provider: &str, body: &Value, credentials: &Credentials) -> Option<Value> {
     // grok.com takes a payload of its own rather than a chat-completions body, so it replaces the
     // body outright instead of wrapping it.
+    if target_format(provider) == Format::MlAi {
+        return Some(mlai::body(
+            mlai::Route::for_model(
+                body.get("model")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            ),
+            body,
+        ));
+    }
     if target_format(provider) == Format::GrokWeb {
         let messages = body
             .get("messages")
@@ -205,6 +216,15 @@ pub(crate) fn auth_override(
     credentials: &Credentials,
 ) -> Option<Vec<(String, String)>> {
     match target_format(provider) {
+        // ML.ai's desktop app authenticates with a short-lived device token obtained through its
+        // PKCE loopback login, not with a static API key. Resolve it the same way the app does.
+        Format::MlAi => {
+            let token = mlai::token(credentials)?;
+            Some(vec![(
+                "Authorization".to_owned(),
+                format!("Bearer {token}"),
+            )])
+        }
         // grok.com authenticates with the `sso` cookie from a signed-in browser session. The user
         // pastes it as an API key because that is the field a panel offers, but it is a cookie on the
         // wire.
@@ -312,6 +332,8 @@ pub(crate) fn extra_headers(provider: &str, model: &str, stream: bool) -> Vec<(S
         // A correlation id per request. Upstream sends a fresh UUID on every call,
         // so one is minted rather than reused across a connection.
         Format::CommandCode => vec![(SESSION_HEADER.to_owned(), session_id())],
+        // ML.ai identifies the calling surface and pins its protocol version on every quick route.
+        Format::MlAi => mlai::headers(stream),
         // grok.com needs the browser headers its own front end sends. The credential is a session
         // cookie rather than a bearer token, so it is added by `auth_override` instead of here — this
         // hook has no access to credentials.
@@ -409,6 +431,20 @@ pub(crate) fn url_headers(provider: &str, url: &str) -> Vec<(String, String)> {
 ///
 /// Separate from [`url_suffix`] because it is owned rather than static: it comes from the registry.
 pub(crate) fn chat_path(provider: &str, body: &Value) -> Option<String> {
+    if target_format(provider) == Format::MlAi {
+        // The envelope has already shaped this body: `complete` is the only route with a
+        // `prefix`. A raw chat request still carries its model id, so accept both shapes.
+        let route = if body.get("prefix").is_some() {
+            mlai::Route::Complete
+        } else {
+            let model = body
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            mlai::Route::for_model(model)
+        };
+        return Some(route.path().to_owned());
+    }
     if target_format(provider) != Format::Cursor {
         return None;
     }
@@ -461,7 +497,7 @@ fn session_id() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{envelope, extra_headers, session_id, url_suffix};
+    use super::{chat_path, envelope, extra_headers, session_id, url_suffix};
     use crate::credentials::Credentials;
     use serde_json::json;
 
@@ -551,6 +587,26 @@ mod tests {
         // v4 UUID shape.
         assert_eq!(a.len(), 36, "got {a}");
         assert_eq!(a.split('-').count(), 5, "got {a}");
+    }
+
+    #[test]
+    fn mlai_routes_the_shaped_body_to_the_right_quick_route() {
+        let request = json!({
+            "model": "mlai-edit",
+            "messages": [{ "role": "user", "content": "change this" }]
+        });
+        let shaped = envelope("mlai", &request, &Credentials::default()).expect("shaped edit");
+        assert_eq!(chat_path("mlai", &shaped).as_deref(), Some("/api/ide/edit"));
+
+        let request = json!({
+            "model": "mlai-complete",
+            "messages": [{ "role": "user", "content": "finish this" }]
+        });
+        let shaped = envelope("mlai", &request, &Credentials::default()).expect("shaped complete");
+        assert_eq!(
+            chat_path("mlai", &shaped).as_deref(),
+            Some("/api/ide/complete")
+        );
     }
 
     #[test]
