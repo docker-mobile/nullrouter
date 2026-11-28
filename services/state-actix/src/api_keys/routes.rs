@@ -50,14 +50,19 @@ struct KeyResponse<T> {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CreateKeyRequest {
     name: Option<String>,
+    allowed_models: Option<Vec<String>>,
+    allowed_combos: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateKeyRequest {
     is_active: Option<bool>,
+    allowed_models: Option<Vec<String>>,
+    allowed_combos: Option<Vec<String>>,
 }
 
 async fn options() -> HttpResponse {
@@ -83,7 +88,18 @@ async fn create_key(store: web::Data<StateStore>, body: web::Bytes) -> HttpRespo
     else {
         return public_error(StatusCode::BAD_REQUEST, "Name is required");
     };
-    public_store_json(StatusCode::CREATED, store.create_key(name))
+    public_store_json(
+        StatusCode::CREATED,
+        store.create_key(
+            name,
+            request
+                .allowed_models
+                .map_or_else(Vec::new, normalize_entries),
+            request
+                .allowed_combos
+                .map_or_else(Vec::new, normalize_entries),
+        ),
+    )
 }
 
 async fn get_key(store: web::Data<StateStore>, path: web::Path<String>) -> HttpResponse {
@@ -103,7 +119,12 @@ async fn update_key(
         Ok(request) => request,
         Err(response) => return response,
     };
-    match store.update_key(&path, request.is_active) {
+    match store.update_key(
+        &path,
+        request.is_active,
+        request.allowed_models.map(normalize_entries),
+        request.allowed_combos.map(normalize_entries),
+    ) {
         Ok(Some(key)) => responses::json(StatusCode::OK, &KeyResponse { key }),
         Ok(None) => public_error(StatusCode::NOT_FOUND, "Key not found"),
         Err(_) => public_error(StatusCode::INTERNAL_SERVER_ERROR, "State service error"),
@@ -181,15 +202,32 @@ async fn gate(
         if let Some(candidate) = candidate.as_ref() {
             for key in &snapshot.api_keys {
                 if key.matches_digest(candidate) {
-                    matched = Some((key.id.clone(), key.is_active));
+                    matched = Some((
+                        key.id.clone(),
+                        key.is_active,
+                        key.allowed_models.clone(),
+                        key.allowed_combos.clone(),
+                    ));
                 }
             }
         }
-        ApiKeyGateResponse {
-            require_api_key: snapshot.settings.require_api_key,
-            valid: matched.is_some(),
-            active: matched.as_ref().is_some_and(|(_, active)| *active),
-            key_id: matched.map(|(id, _)| id),
+        match matched {
+            Some((key_id, active, allowed_models, allowed_combos)) => ApiKeyGateResponse {
+                require_api_key: snapshot.settings.require_api_key,
+                valid: true,
+                active,
+                key_id: Some(key_id),
+                allowed_models,
+                allowed_combos,
+            },
+            None => ApiKeyGateResponse {
+                require_api_key: snapshot.settings.require_api_key,
+                valid: false,
+                active: false,
+                key_id: None,
+                allowed_models: Vec::new(),
+                allowed_combos: Vec::new(),
+            },
         }
     });
     result.map_or_else(
@@ -218,6 +256,15 @@ fn is_json(content_type: Option<&web::Header<header::ContentType>>) -> bool {
         .as_deref()
         .and_then(|value| value.split(';').next())
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
+}
+
+/// Scope entries trimmed and blanks dropped; an all-blank list reads as unrestricted.
+fn normalize_entries(entries: Vec<String>) -> Vec<String> {
+    entries
+        .into_iter()
+        .map(|entry| entry.trim().to_owned())
+        .filter(|entry| !entry.is_empty())
+        .collect()
 }
 
 fn parse_public_json<T>(body: &[u8]) -> Result<T, HttpResponse>

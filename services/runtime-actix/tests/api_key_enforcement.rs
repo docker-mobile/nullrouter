@@ -338,7 +338,19 @@ struct Response {
 }
 
 /// Post a chat request, optionally with an auth header.
+///
+/// Delegates to [`post_chat`] with the reference model, so every suite exercises
+/// the same request-building path.
 async fn post_with_key(state_addr: &str, auth: Option<(&str, &str)>) -> TestResult<Response> {
+    post_chat(state_addr, "openai/gpt-5", auth).await
+}
+
+/// Post a chat request with an explicit model, optionally with an auth header.
+async fn post_chat(
+    state_addr: &str,
+    model: &str,
+    auth: Option<(&str, &str)>,
+) -> TestResult<Response> {
     let app = test::init_service(
         App::new()
             .app_data(web::Data::new(app_config()))
@@ -346,11 +358,13 @@ async fn post_with_key(state_addr: &str, auth: Option<(&str, &str)>) -> TestResu
             .configure(configure),
     )
     .await;
+    let payload =
+        json!({"model": model, "messages": [{"role": "user", "content": "hi"}]}).to_string();
     let mut req = test::TestRequest::default()
         .method(Method::POST)
         .uri("/v1/chat/completions")
         .insert_header((header::CONTENT_TYPE, "application/json"))
-        .set_payload(r#"{"model":"openai/gpt-5","messages":[{"role":"user","content":"hi"}]}"#);
+        .set_payload(payload);
     if let Some((name, value)) = auth {
         req = req.insert_header((name, value));
     }
@@ -584,6 +598,255 @@ async fn toggle_on_is_not_bypassed_by_a_cached_public_context() -> TestResult {
             .count()
             >= 2,
         "the gate must ask state on each request rather than reuse a cached setting: {paths:?}"
+    );
+    Ok(())
+}
+
+/// The key [`scoped_state_stub`] reports as valid, carrying the stub's allow-lists.
+const SCOPED_KEY: &str = "sk-scoped";
+
+/// A state stub whose gate reports one valid restricted key.
+///
+/// `sk-scoped` matches the gate and carries the allow-lists; any other key is
+/// invalid as before, with neither list attached. The routing context advertises
+/// two combos, because the scope check classifies the request through the same
+/// combo lookup the router's own expansion uses.
+async fn scoped_state_stub(
+    allowed_models: &[&str],
+    allowed_combos: &[&str],
+) -> (String, Arc<Mutex<Vec<String>>>) {
+    let allowed_models: Vec<String> = allowed_models
+        .iter()
+        .map(|model| (*model).to_owned())
+        .collect();
+    let allowed_combos: Vec<String> = allowed_combos
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let addr = listener.local_addr().expect("addr").to_string();
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&seen);
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let sink = Arc::clone(&recorded);
+            let models = allowed_models.clone();
+            let combos = allowed_combos.clone();
+            tokio::spawn(async move {
+                let _ = serve_scoped(stream, models, combos, sink).await;
+            });
+        }
+    });
+
+    (addr, seen)
+}
+
+/// Serve one connection for [`scoped_state_stub`].
+async fn serve_scoped(
+    mut stream: TcpStream,
+    allowed_models: Vec<String>,
+    allowed_combos: Vec<String>,
+    seen: Arc<Mutex<Vec<String>>>,
+) -> std::io::Result<()> {
+    let mut buffer = Vec::new();
+    let mut chunk = [0_u8; 4096];
+
+    let (head_end, content_length) = loop {
+        let read = stream.read(&mut chunk).await?;
+        if read == 0 {
+            break (buffer.len(), 0);
+        }
+        buffer.extend_from_slice(chunk.get(..read).unwrap_or_default());
+        if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(buffer.get(..position).unwrap_or_default());
+            let length = head
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())?
+                })
+                .unwrap_or(0);
+            break (position + 4, length);
+        }
+    };
+    while buffer.len() < head_end + content_length {
+        let read = stream.read(&mut chunk).await?;
+        if read == 0 {
+            break;
+        }
+        buffer.extend_from_slice(chunk.get(..read).unwrap_or_default());
+    }
+
+    let raw = String::from_utf8_lossy(&buffer).into_owned();
+    let path = raw
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .unwrap_or("/")
+        .to_owned();
+    if let Ok(mut paths) = seen.lock() {
+        paths.push(path.clone());
+    }
+
+    let reply = if path.contains("/internal/v1/keys/gate") {
+        let body = raw.get(head_end..).unwrap_or_default();
+        let presented = serde_json::from_str::<Value>(body)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("apiKey")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
+        let matches = presented == SCOPED_KEY;
+        // The real state attaches the lists only under the matched key; a foreign
+        // key gets the pre-scopes shape and is 401'd before any scope check.
+        let (models, combos) = if matches {
+            (allowed_models.clone(), allowed_combos.clone())
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        json!({
+            "requireApiKey": true,
+            "valid": matches,
+            "active": matches,
+            "allowedModels": models,
+            "allowedCombos": combos,
+        })
+        .to_string()
+    } else if path.contains("/internal/v1/routing-context") {
+        json!({
+            "combos": [
+                {"name": "Main", "models": ["openai/gpt-5", "anthropic/claude-sonnet-4.5"]},
+                {"name": "Other", "models": ["gemini/gemini-2.5-pro"]},
+            ],
+            "connections": [],
+            "settings": {"requireApiKey": true},
+        })
+        .to_string()
+    } else if path.contains("/internal/v1/credentials/select") {
+        // Reaching selection means the gate AND the scope check let the request through.
+        json!({"status": "no_credentials", "message": "scope passed"}).to_string()
+    } else {
+        json!({"ok": true}).to_string()
+    };
+
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        reply.len(),
+        reply
+    );
+    stream.write_all(response.as_bytes()).await?;
+    stream.flush().await
+}
+
+#[actix_rt::test]
+async fn scoped_key_calls_a_listed_model() -> TestResult {
+    let (addr, seen) = scoped_state_stub(&["anthropic/claude-sonnet-4.5"], &["Main"]).await;
+
+    let response = post_chat(
+        &addr,
+        "anthropic/claude-sonnet-4.5",
+        Some(("authorization", "Bearer sk-scoped")),
+    )
+    .await?;
+
+    assert_ne!(
+        response.status,
+        StatusCode::UNAUTHORIZED,
+        "{}",
+        response.body
+    );
+    let paths = seen.lock().map(|paths| paths.clone()).unwrap_or_default();
+    assert!(
+        paths
+            .iter()
+            .any(|path| path.contains("/internal/v1/credentials/select")),
+        "an allowed model must reach credential selection, saw {paths:?}"
+    );
+    Ok(())
+}
+
+#[actix_rt::test]
+async fn scoped_key_is_denied_for_a_foreign_model() -> TestResult {
+    let (addr, _) = scoped_state_stub(&["anthropic/claude-sonnet-4.5"], &["Main"]).await;
+
+    // openai/gpt-5 resolves fine as a MODEL (and is even a member of the listed
+    // combo Main) — but an allowed combo does not grant its members by name, so
+    // the direct call sits outside the key's model list.
+    let response = post_chat(
+        &addr,
+        "openai/gpt-5",
+        Some(("authorization", "Bearer sk-scoped")),
+    )
+    .await?;
+
+    assert_eq!(response.status, StatusCode::FORBIDDEN, "{}", response.body);
+    let json: Value = serde_json::from_str(&response.body)?;
+    assert_eq!(json.pointer("/success"), Some(&json!(false)));
+    assert_eq!(
+        json.pointer("/error"),
+        Some(&json!("key_not_authorized_for_model"))
+    );
+    assert_eq!(json.as_object().map(serde_json::Map::len), Some(2));
+    assert_eq!(
+        response.body, "{\"error\":\"key_not_authorized_for_model\",\"success\":false}",
+        "the denial body must be the exact typed envelope: {}",
+        response.body
+    );
+    Ok(())
+}
+
+#[actix_rt::test]
+async fn scoped_key_calls_a_listed_combo() -> TestResult {
+    let (addr, seen) = scoped_state_stub(&[], &["Main"]).await;
+
+    let response = post_chat(&addr, "Main", Some(("authorization", "Bearer sk-scoped"))).await?;
+
+    assert_ne!(
+        response.status,
+        StatusCode::UNAUTHORIZED,
+        "{}",
+        response.body
+    );
+    let paths = seen.lock().map(|paths| paths.clone()).unwrap_or_default();
+    assert!(
+        paths
+            .iter()
+            .any(|path| path.contains("/internal/v1/credentials/select")),
+        "a listed combo must reach credential selection, saw {paths:?}"
+    );
+    Ok(())
+}
+
+#[actix_rt::test]
+async fn scoped_key_is_denied_for_a_foreign_combo() -> TestResult {
+    let (addr, _) = scoped_state_stub(&[], &["Main"]).await;
+
+    // Other exists as a combo in the routing context, so the request classifies
+    // as a combo request — it is just not the one the key lists.
+    let response = post_chat(&addr, "Other", Some(("authorization", "Bearer sk-scoped"))).await?;
+
+    assert_eq!(response.status, StatusCode::FORBIDDEN, "{}", response.body);
+    let json: Value = serde_json::from_str(&response.body)?;
+    assert_eq!(json.pointer("/success"), Some(&json!(false)));
+    assert_eq!(
+        json.pointer("/error"),
+        Some(&json!("key_not_authorized_for_combo"))
+    );
+    assert_eq!(json.as_object().map(serde_json::Map::len), Some(2));
+    assert_eq!(
+        response.body, "{\"error\":\"key_not_authorized_for_combo\",\"success\":false}",
+        "the denial body must be the exact typed envelope: {}",
+        response.body
     );
     Ok(())
 }

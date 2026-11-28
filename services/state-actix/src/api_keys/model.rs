@@ -23,6 +23,12 @@ pub(crate) struct ApiKeyRecord {
     pub(super) machine_id: String,
     pub(super) is_active: bool,
     pub(super) created_at: String,
+    /// Models this key may call, as `provider/model` ids; empty = unrestricted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) allowed_models: Vec<String>,
+    /// Combos this key may call by name; empty = unrestricted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) allowed_combos: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +53,10 @@ pub(crate) struct PublicApiKey {
     machine_id: String,
     is_active: bool,
     created_at: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    allowed_models: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    allowed_combos: Vec<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -58,6 +68,10 @@ pub(crate) struct CreatedApiKey {
     machine_id: String,
     is_active: bool,
     created_at: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    allowed_models: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    allowed_combos: Vec<String>,
 }
 
 impl fmt::Debug for CreatedApiKey {
@@ -70,12 +84,21 @@ impl fmt::Debug for CreatedApiKey {
             .field("machine_id", &self.machine_id)
             .field("is_active", &self.is_active)
             .field("created_at", &self.created_at)
+            .field("allowed_models", &self.allowed_models)
+            .field("allowed_combos", &self.allowed_combos)
             .finish()
     }
 }
 
 impl ApiKeyRecord {
-    pub(super) fn new(id: String, name: String, created_at: String, secret: &str) -> Self {
+    pub(super) fn new(
+        id: String,
+        name: String,
+        created_at: String,
+        secret: &str,
+        allowed_models: Vec<String>,
+        allowed_combos: Vec<String>,
+    ) -> Self {
         Self {
             id,
             legacy_key: None,
@@ -84,6 +107,8 @@ impl ApiKeyRecord {
             machine_id: "nullrouter-state".to_owned(),
             is_active: true,
             created_at,
+            allowed_models,
+            allowed_combos,
         }
     }
 
@@ -95,6 +120,8 @@ impl ApiKeyRecord {
             machine_id: self.machine_id.clone(),
             is_active: self.is_active,
             created_at: self.created_at.clone(),
+            allowed_models: self.allowed_models.clone(),
+            allowed_combos: self.allowed_combos.clone(),
         }
     }
 
@@ -106,6 +133,8 @@ impl ApiKeyRecord {
             machine_id: self.machine_id.clone(),
             is_active: self.is_active,
             created_at: self.created_at.clone(),
+            allowed_models: self.allowed_models.clone(),
+            allowed_combos: self.allowed_combos.clone(),
         }
     }
 

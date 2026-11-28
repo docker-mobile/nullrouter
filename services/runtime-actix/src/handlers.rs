@@ -116,12 +116,15 @@ pub(crate) async fn gemini_generation(
     body: web::Bytes,
 ) -> Result<HttpResponse, RuntimeError> {
     let payload: Value = parse_json(&body)?;
-    if let Some(rejection) = runtime.enforce_api_key(extract_api_key(&request)).await {
-        return Ok(rejection);
-    }
     let tail = path.into_inner();
     let stream = tail.contains(":streamGenerateContent");
     let model = gemini_model_from_tail(&tail);
+    if let Some(rejection) = runtime
+        .enforce_api_key(extract_api_key(&request), Some(model.as_str()))
+        .await
+    {
+        return Ok(rejection);
+    }
 
     Ok(runtime
         .execute_chat(ChatContext {
@@ -250,7 +253,10 @@ pub(crate) async fn video_create(
         ));
     };
 
-    if let Some(rejection) = runtime.enforce_api_key(extract_api_key(&request)).await {
+    if let Some(rejection) = runtime
+        .enforce_api_key(extract_api_key(&request), None)
+        .await
+    {
         return Ok(rejection);
     }
 
@@ -280,7 +286,10 @@ pub(crate) async fn video_status(
             &nullrouter_execute::build_error_body(400, "Missing video request id"),
         ));
     }
-    if let Some(rejection) = runtime.enforce_api_key(extract_api_key(&request)).await {
+    if let Some(rejection) = runtime
+        .enforce_api_key(extract_api_key(&request), None)
+        .await
+    {
         return Ok(rejection);
     }
 
@@ -361,7 +370,10 @@ async fn chat_entrypoint(
     let payload: Value = parse_json(body)?;
     let typed: ChatPayload = parse_json(body)?;
     let model = typed.required_model()?.to_owned();
-    if let Some(rejection) = runtime.enforce_api_key(extract_api_key(request)).await {
+    if let Some(rejection) = runtime
+        .enforce_api_key(extract_api_key(request), Some(model.as_str()))
+        .await
+    {
         return Ok(rejection);
     }
     let endpoint = request.path();
@@ -433,7 +445,10 @@ async fn passthrough_entrypoint(
             ));
         }
     }
-    if let Some(rejection) = runtime.enforce_api_key(extract_api_key(request)).await {
+    if let Some(rejection) = runtime
+        .enforce_api_key(extract_api_key(request), Some(model))
+        .await
+    {
         return Ok(rejection);
     }
     // Taken owned before `payload` moves, since `model` borrows from it.

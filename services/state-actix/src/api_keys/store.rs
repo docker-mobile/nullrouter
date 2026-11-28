@@ -25,7 +25,12 @@ impl StateStore {
             .map(ApiKeyRecord::public))
     }
 
-    pub(crate) fn create_key(&self, name: String) -> Result<CreatedApiKey, StoreError> {
+    pub(crate) fn create_key(
+        &self,
+        name: String,
+        allowed_models: Vec<String>,
+        allowed_combos: Vec<String>,
+    ) -> Result<CreatedApiKey, StoreError> {
         let secret = generate_secret()?;
         self.write_snapshot(|snapshot| {
             let record = ApiKeyRecord::new(
@@ -33,6 +38,8 @@ impl StateStore {
                 name,
                 timestamp(),
                 &secret,
+                allowed_models,
+                allowed_combos,
             );
             let created = record.created(secret);
             snapshot.api_keys.push(record);
@@ -44,11 +51,19 @@ impl StateStore {
         &self,
         id: &str,
         is_active: Option<bool>,
+        allowed_models: Option<Vec<String>>,
+        allowed_combos: Option<Vec<String>>,
     ) -> Result<Option<PublicApiKey>, StoreError> {
         self.write_snapshot(|snapshot| {
             let key = snapshot.api_keys.iter_mut().find(|key| key.id == id)?;
             if let Some(is_active) = is_active {
                 key.is_active = is_active;
+            }
+            if let Some(scopes) = allowed_models {
+                key.allowed_models = scopes;
+            }
+            if let Some(scopes) = allowed_combos {
+                key.allowed_combos = scopes;
             }
             Some(key.public())
         })

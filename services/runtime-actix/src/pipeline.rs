@@ -27,7 +27,7 @@ use nullrouter_providers::{Format, ServiceKind, model, target_format};
 use nullrouter_pxpipe::TokenSaver;
 use nullrouter_translate::state::Clock;
 use nullrouter_translate::{RequestRoute, StreamState, translate_request};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::combo::{
     ComboStrategy, OrderingContext, RequestFeatures, RotationState, ordered_models_with_signals,
@@ -35,6 +35,20 @@ use crate::combo::{
 use crate::fusion;
 use crate::responses;
 use crate::state_client::{Selection, StateClient, UsageReport};
+
+/// Typed 403 code for a scoped key aiming at a model outside its allow-list.
+const KEY_NOT_AUTHORIZED_FOR_MODEL: &str = "key_not_authorized_for_model";
+
+/// Typed 403 code for a scoped key aiming at a combo outside its allow-list.
+const KEY_NOT_AUTHORIZED_FOR_COMBO: &str = "key_not_authorized_for_combo";
+
+/// The typed 403 envelope for a scoped-key violation.
+fn key_scope_denial(code: &'static str) -> HttpResponse {
+    responses::json(
+        StatusCode::FORBIDDEN,
+        &json!({ "success": false, "error": code }),
+    )
+}
 
 /// Frames buffered between the provider read and the client write.
 ///
@@ -421,15 +435,24 @@ impl Runtime {
         self.rate_limited(context, target, retry_at_ms, last_error, last_error_code)
     }
 
-    /// Enforce `requireApiKey` when state has it enabled.
+    /// Enforce `requireApiKey` and each key's scoped access when state has them enabled.
     ///
     /// The gateway's own managed-key flag is static configuration; upstream
     /// reads this from persisted settings, so it is enforced here too — the last
     /// hop before a provider call — or a dashboard toggle would be silently
     /// ignored.
     ///
+    /// `requested_target` is the model string exactly as the client sent it, when the
+    /// endpoint knows one. A key carrying non-empty allow-lists may call only those
+    /// models and combos (see [`Self::key_scope_violation`]); an unrestricted key and
+    /// every request on a gate without a key behave exactly as before.
+    ///
     /// Returns an error response when the request must be rejected.
-    pub(crate) async fn enforce_api_key(&self, api_key: Option<&str>) -> Option<HttpResponse> {
+    pub(crate) async fn enforce_api_key(
+        &self,
+        api_key: Option<&str>,
+        requested_target: Option<&str>,
+    ) -> Option<HttpResponse> {
         let presented = api_key.map(str::trim).filter(|key| !key.is_empty());
         let Some(gate) = self.state.api_key_gate(presented).await else {
             // State is the authority for admission. A gate-route failure cannot be treated as a
@@ -449,12 +472,88 @@ impl Runtime {
             ));
         }
         if gate.valid && gate.active {
-            return None;
+            return self
+                .key_scope_violation(&gate, requested_target)
+                .await
+                .map(key_scope_denial);
         }
         Some(responses::json(
             StatusCode::UNAUTHORIZED,
             &build_error_body(401, "Invalid API key"),
         ))
+    }
+
+    /// The scope violation a permitted key's request commits, if any.
+    ///
+    /// A key with a non-empty allow-list may call ONLY the models and combos it
+    /// names. No wildcards, no deny mode. Matching is exact and on the same
+    /// resolved identities the routing path itself uses, so every spelling that
+    /// routes to the same target behaves the same and no spelling can route
+    /// somewhere the list does not name:
+    ///
+    ///   * a bare alias that names a configured combo — the same lookup the
+    ///     resolver's own expansion uses, non-empty members included — is a combo
+    ///     request and is allowed iff that combo's name is listed;
+    ///   * anything else resolves to one `provider/model` id: `parse_model`
+    ///     canonicalises the provider, a node prefix resolves the way
+    ///     `resolve_node_prefix` resolves it for `resolve_targets`, and a bare
+    ///     alias naming no combo falls back to prefix inference — allowed iff that
+    ///     resolved id is listed;
+    ///   * a restricted key's request with no verifiable target at all is denied:
+    ///     an unverifiable target is not an allowed one.
+    ///
+    /// The combo lookup reads the routing context, cached for the same short TTL
+    /// the resolver itself caches it, so a warmed request adds no state round trip
+    /// and an unrestricted key adds none at all.
+    async fn key_scope_violation(
+        &self,
+        gate: &nullrouter_contracts::ApiKeyGateResponse,
+        requested: Option<&str>,
+    ) -> Option<&'static str> {
+        if gate.allowed_models.is_empty() && gate.allowed_combos.is_empty() {
+            return None;
+        }
+        let Some(requested) = requested.map(str::trim).filter(|target| !target.is_empty()) else {
+            return Some(KEY_NOT_AUTHORIZED_FOR_MODEL);
+        };
+        let parsed = model::parse_model(requested);
+        if parsed.is_alias {
+            let context = self.state.routing_context().await;
+            if let Some(combo) = context
+                .combos
+                .iter()
+                .find(|combo| combo.name == parsed.model)
+                && !combo.models.is_empty()
+            {
+                if gate.allowed_combos.iter().any(|name| name == &combo.name) {
+                    return None;
+                }
+                return Some(KEY_NOT_AUTHORIZED_FOR_COMBO);
+            }
+        }
+        let canonical = if parsed.is_alias {
+            // Bare alias naming no combo: prefix inference, the resolver's own fallback.
+            let target = model::infer_target(&parsed.model);
+            format!("{}/{}", target.provider, target.model)
+        } else {
+            let Some(provider) = parsed.provider else {
+                // Unreachable after the trim above, but a resolved-nothing target
+                // is denied rather than waved through.
+                return Some(KEY_NOT_AUTHORIZED_FOR_MODEL);
+            };
+            let mut provider = provider;
+            if let Some(alias) = parsed.provider_alias.as_deref()
+                && let Some(node_provider) = self.resolve_node_prefix(alias).await
+            {
+                provider = node_provider;
+            }
+            format!("{provider}/{}", parsed.model)
+        };
+        if gate.allowed_models.contains(&canonical) {
+            None
+        } else {
+            Some(KEY_NOT_AUTHORIZED_FOR_MODEL)
+        }
     }
 
     /// Resolve, execute, and respond.

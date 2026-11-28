@@ -119,4 +119,76 @@ pub struct ApiKeyGateResponse {
     pub active: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_id: Option<String>,
+    /// Models this key may call, as `provider/model` ids; empty = unrestricted.
+    ///
+    /// Absent on gate responses from a state service predating scoped keys; the
+    /// missing field reads as the legacy all-access behaviour, so old payloads
+    /// keep loading and unrestricted keys serialize exactly as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_models: Vec<String>,
+    /// Combos this key may call by name; empty = unrestricted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_combos: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ApiKeyGateResponse;
+
+    #[test]
+    fn gate_response_without_scope_fields_loads_as_unrestricted() {
+        // Gate responses serialized before scoped keys existed carry neither list;
+        // both must read as empty, i.e. the legacy all-access behaviour.
+        let legacy = r#"{"requireApiKey":true,"valid":true,"active":true,"keyId":"key_1"}"#;
+        let gate: ApiKeyGateResponse = serde_json::from_str(legacy).unwrap();
+
+        assert_eq!(gate.allowed_models, Vec::<String>::new());
+        assert_eq!(gate.allowed_combos, Vec::<String>::new());
+        assert_eq!(gate.key_id.as_deref(), Some("key_1"));
+        assert!(gate.valid);
+        assert!(gate.active);
+    }
+
+    #[test]
+    fn unrestricted_gate_response_serializes_exactly_like_before_scopes() {
+        // Empty allow-lists are skipped on serialization, so a response for a key
+        // without scopes keeps the pre-scopes wire shape byte for byte.
+        let gate = ApiKeyGateResponse {
+            require_api_key: true,
+            valid: false,
+            active: false,
+            key_id: None,
+            allowed_models: Vec::new(),
+            allowed_combos: Vec::new(),
+        };
+        let json = serde_json::to_value(&gate).unwrap();
+
+        assert!(json.get("allowedModels").is_none());
+        assert!(json.get("allowedCombos").is_none());
+    }
+
+    #[test]
+    fn scoped_gate_response_round_trips_both_allow_lists() {
+        let gate = ApiKeyGateResponse {
+            require_api_key: true,
+            valid: true,
+            active: true,
+            key_id: Some("key_1".to_owned()),
+            allowed_models: vec!["openai/gpt-5".to_owned()],
+            allowed_combos: vec!["Main".to_owned()],
+        };
+        let json = serde_json::to_value(&gate).unwrap();
+
+        assert_eq!(
+            json.get("allowedModels"),
+            Some(&serde_json::json!(["openai/gpt-5"]))
+        );
+        assert_eq!(
+            json.get("allowedCombos"),
+            Some(&serde_json::json!(["Main"]))
+        );
+
+        let parsed: ApiKeyGateResponse = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed, gate);
+    }
 }

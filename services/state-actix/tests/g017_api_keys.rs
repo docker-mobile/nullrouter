@@ -4,6 +4,8 @@
 mod characterization;
 #[path = "g017_api_keys/persistence.rs"]
 mod persistence;
+#[path = "g017_api_keys/scopes.rs"]
+mod scopes;
 #[path = "g017_api_keys/security.rs"]
 mod security;
 #[path = "g017_api_keys/support.rs"]
