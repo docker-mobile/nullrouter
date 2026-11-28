@@ -335,20 +335,20 @@ mod tests {
     use super::{Bridge, SpawnError};
     use crate::mcp::plugins;
 
-    /// Path to the mock server cargo built beside this test binary.
+    /// Path to the mock server cargo built for this package.
     fn mock_server() -> &'static str {
-        // `current_exe` is target/debug/deps/<test>-<hash>; the binary is two levels up.
-        Box::leak(
-            std::env::current_exe()
-                .expect("test exe path")
-                .parent()
-                .and_then(std::path::Path::parent)
-                .expect("deps parent")
-                .join("mock-mcp-server")
-                .to_string_lossy()
-                .into_owned()
-                .into_boxed_str(),
-        )
+        // Cargo may place lib-test binaries under `target/debug/build/<pkg>/<hash>/out`
+        // rather than `target/debug/deps`, so a fixed number of `parent()` calls is
+        // unreliable. Walk upwards until we find the built helper binary.
+        let from_exe = std::env::current_exe().ok().and_then(|exe| {
+            exe.ancestors()
+                .map(|dir| dir.join("mock-mcp-server"))
+                .find(|candidate| candidate.is_file())
+                .map(|path| path.to_string_lossy().into_owned())
+        });
+        let from_override = std::env::var("NULLROUTER_MOCK_MCP_SERVER").ok();
+        let path = from_override.or(from_exe).unwrap_or_default();
+        Box::leak(path.into_boxed_str())
     }
 
     /// A plugin pointing at the mock server, spawnable only from tests.
