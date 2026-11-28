@@ -95,6 +95,8 @@ pub fn App() -> impl leptos::IntoView {
                     <Route path=path!("translator") view=routes::translator::Translator />
                     <Route path=path!("catalog") view=routes::catalog::Catalog />
                     <Route path=path!("settings") view=routes::Settings />
+                    <Route path=path!("skills") view=routes::Skills />
+                    <Route path=path!("mitm") view=routes::Mitm />
                     <Route path=path!("*rest") view=routes::StatusPage />
                 </ParentRoute>
             </Routes>

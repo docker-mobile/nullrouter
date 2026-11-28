@@ -116,6 +116,11 @@ pub const NAV_GROUPS: &[NavGroup] = &[
                 icon: IconName::Route,
             },
             NavItem {
+                key: "nav.skills",
+                path: "/dashboard/skills",
+                icon: IconName::Zap,
+            },
+            NavItem {
                 key: "nav.import",
                 path: "/dashboard/import",
                 icon: IconName::Download,
@@ -169,6 +174,11 @@ pub const NAV_GROUPS: &[NavGroup] = &[
                 key: "nav.cli_tools",
                 path: "/dashboard/cli-tools",
                 icon: IconName::Terminal,
+            },
+            NavItem {
+                key: "nav.mitm",
+                path: "/dashboard/mitm",
+                icon: IconName::Lock,
             },
             NavItem {
                 key: "nav.translator",
@@ -1180,6 +1190,7 @@ mod tests {
             "/dashboard/usage",
             "/dashboard/logs",
             "/dashboard/cli-tools",
+            "/dashboard/mitm",
             "/dashboard/pxpipe",
             "/dashboard/headroom",
             "/dashboard/tunnel",
@@ -1188,6 +1199,7 @@ mod tests {
             "/dashboard/import",
             "/dashboard/translator",
             "/dashboard/catalog",
+            "/dashboard/skills",
             "/dashboard/settings",
         ] {
             assert!(item_for_path(path).is_some(), "{path} has no nav entry");

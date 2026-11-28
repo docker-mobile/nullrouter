@@ -8,6 +8,14 @@
 //! Names are also checked here before the request is sent. That is not a substitute for the
 //! server's check: it catches the one mistake that needs no round trip (a character the store will
 //! not accept) while the uniqueness rule, which needs the stored set, stays where it belongs.
+//!
+//! Each card also carries a per-combo strategy override: how that combo picks among its own models
+//! (`fallback`, `round-robin`, `fusion`). The overrides live on the settings projection
+//! (`GET /api/settings`, `comboStrategies`), not on the combo record itself, so the page reads them
+//! as a satellite and saves through `PUT /api/settings` — the store replaces the whole map
+//! whenever the key is present, which makes the write a read-modify-write of that one map.
+
+use std::collections::BTreeMap;
 
 use leptos::prelude::*;
 
@@ -16,18 +24,27 @@ use crate::routes::types::{ComboBody, ComboRow, CombosList, is_valid_combo_name,
 use crate::routes::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardHeader,
     CardTitle, EmptyState, ErrorNote, Field, Icon, IconName, Input, PageBody, PageHeader, Panel,
-    Textarea, button_class,
+    Select, Skeleton, Textarea, button_class,
 };
 use crate::t;
 
 #[component]
 pub fn Combos() -> impl IntoView {
     let (list, set_list) = signal(Hydrate::<CombosList>::Loading);
+    // The strategy overrides are a satellite of the settings projection, not of the combos list:
+    // they ride on `GET /api/settings`, so a failed settings read hides the strategy select and says
+    // so rather than showing a default the router may not have.
+    let (strategies, set_strategies) = signal(Hydrate::<ComboStrategiesView>::Loading);
     let reload = move || {
         set_list.set(Hydrate::Loading);
         load("/api/combos", set_list);
     };
+    let reload_strategies = move || {
+        set_strategies.set(Hydrate::Loading);
+        load("/api/settings", set_strategies);
+    };
     reload();
+    reload_strategies();
 
     view! {
         <PageHeader title=t!("nav.combos") description=t!("combos.description") />
@@ -36,7 +53,17 @@ pub fn Combos() -> impl IntoView {
             <Panel
                 state=list
                 on_retry=Callback::new(move |()| reload())
-                children=move |data: CombosList| { view! { <ComboList rows=data.combos reload=reload /> } }
+                children=move |data: CombosList| {
+                    view! {
+                        <ComboList
+                            rows=data.combos
+                            reload=reload
+                            strategies=strategies
+                            set_strategies=set_strategies
+                            reload_strategies=reload_strategies
+                        />
+                    }
+                }
             />
         </PageBody>
     }
@@ -198,6 +225,9 @@ fn SaveMessage(save: ReadSignal<Save>) -> impl IntoView {
 fn ComboList(
     rows: Vec<ComboRow>,
     reload: impl Fn() + Copy + 'static + Send + Sync,
+    strategies: ReadSignal<Hydrate<ComboStrategiesView>>,
+    set_strategies: WriteSignal<Hydrate<ComboStrategiesView>>,
+    reload_strategies: impl Fn() + Copy + 'static + Send + Sync,
 ) -> impl IntoView {
     if rows.is_empty() {
         return view! {
@@ -215,7 +245,17 @@ fn ComboList(
         <div class="grid gap-3 xl:grid-cols-2">
             {rows
                 .into_iter()
-                .map(|row| view! { <ComboCard row=row reload=reload /> })
+                .map(|row| {
+                    view! {
+                        <ComboCard
+                            row=row
+                            reload=reload
+                            strategies=strategies
+                            set_strategies=set_strategies
+                            reload_strategies=reload_strategies
+                        />
+                    }
+                })
                 .collect_view()}
         </div>
     }
@@ -227,7 +267,13 @@ fn ComboList(
 /// Editing swaps the card's body rather than opening a dialog, so the list keeps its place and a
 /// failed save leaves the entered values on screen to correct.
 #[component]
-fn ComboCard(row: ComboRow, reload: impl Fn() + Copy + 'static + Send + Sync) -> impl IntoView {
+fn ComboCard(
+    row: ComboRow,
+    reload: impl Fn() + Copy + 'static + Send + Sync,
+    strategies: ReadSignal<Hydrate<ComboStrategiesView>>,
+    set_strategies: WriteSignal<Hydrate<ComboStrategiesView>>,
+    reload_strategies: impl Fn() + Copy + 'static + Send + Sync,
+) -> impl IntoView {
     let (editing, set_editing) = signal(false);
     let (save, set_save) = signal(Save::Idle);
     let (name, set_name) = signal(row.name.clone());
@@ -290,6 +336,9 @@ fn ComboCard(row: ComboRow, reload: impl Fn() + Copy + 'static + Send + Sync) ->
     };
 
     let title = row.name.clone();
+    // The strategy control needs its own binding: `view!` moves `{title}` into the CardTitle's
+    // children closure, and reading it again after that closure is constructed is E0382.
+    let combo_name = row.name.clone();
     let row_id = row.id.clone();
     let meta_kind = row.kind.clone().filter(|kind| !kind.trim().is_empty());
     let updated = (!row.updated_at.is_empty()).then(|| {
@@ -358,6 +407,14 @@ fn ComboCard(row: ComboRow, reload: impl Fn() + Copy + 'static + Send + Sync) ->
                 </div>
             </CardHeader>
             <CardContent class="space-y-3">
+                <StrategyControl
+                    combo_name=combo_name
+                    strategies=strategies
+                    set_strategies=set_strategies
+                    reload_strategies=reload_strategies
+                    save=save
+                    set_save=set_save
+                />
                 {move || {
                     if editing.get() {
                         view! {
@@ -426,9 +483,219 @@ fn ModelChips(models: Vec<String>) -> impl IntoView {
     .into_any()
 }
 
+/// The three strategies a combo can pick among its own models, on the wire.
+const STRATEGY_FALLBACK: &str = "fallback";
+const STRATEGY_ROUND_ROBIN: &str = "round-robin";
+const STRATEGY_FUSION: &str = "fusion";
+
+/// Set or prune one combo's entry in the overrides map.
+///
+/// `None` is the global default: the entry is removed entirely, the way upstream's dashboard prunes
+/// an entry back to nothing when it returns to the default — an absent key and a key naming the
+/// default mean the same thing downstream, and pruning keeps the state file from accreting dead
+/// entries. `Some` rewrites the entry's strategy and leaves any fusion tuning it carries alone.
+fn apply_override(
+    overrides: &mut BTreeMap<String, StrategyOverride>,
+    combo: &str,
+    strategy: Option<String>,
+) {
+    match strategy {
+        None => {
+            overrides.remove(combo);
+        }
+        Some(strategy) => {
+            overrides
+                .entry(combo.to_owned())
+                .or_default()
+                .fallback_strategy = Some(strategy);
+        }
+    }
+}
+
+/// The slice of the settings projection this page renders.
+///
+/// `GET /api/settings` carries every settings field; serde ignores what this struct does not name,
+/// so the page decodes only `comboStrategies` — the per-combo strategy overrides, keyed by the
+/// combo's own name, stored by [`StrategyOverride`].
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize)]
+struct ComboStrategiesView {
+    #[serde(rename = "comboStrategies", default)]
+    combo_strategies: BTreeMap<String, StrategyOverride>,
+}
+
+/// One combo's stored strategy override, round-tripped whole.
+///
+/// Mirrors the store's `ComboStrategyOverride` field for field. A strategy change must not drop the
+/// fusion tuning an entry already carries, so every field is decoded and re-encoded; `None` fields
+/// are omitted again (`skip_serializing_if`), the same omission the store itself writes.
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+struct StrategyOverride {
+    #[serde(
+        rename = "fallbackStrategy",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    fallback_strategy: Option<String>,
+    #[serde(rename = "minPanel", default, skip_serializing_if = "Option::is_none")]
+    min_panel: Option<u32>,
+    #[serde(
+        rename = "stragglerGraceMs",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    straggler_grace_ms: Option<u64>,
+    #[serde(
+        rename = "panelHardTimeoutMs",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    panel_hard_timeout_ms: Option<u64>,
+}
+
+/// The settings write this page sends: `comboStrategies` alone.
+///
+/// Every other settings field is optional on the same endpoint and left out, because the store
+/// treats a present key as "set this" — sending them from here would overwrite settings this panel
+/// never read as state.
+#[derive(Debug, serde::Serialize)]
+struct ComboStrategiesPatch<'a> {
+    #[serde(rename = "comboStrategies")]
+    combo_strategies: &'a BTreeMap<String, StrategyOverride>,
+}
+
+/// The combo's strategy override: how it picks among its own models.
+///
+/// The store holds the overrides on the settings projection (`GET /api/settings`), not on the combo
+/// record, and the projection carries the map but not the router-wide default it overrides. A combo
+/// with no entry therefore shows the empty choice: the global default. The write is a
+/// read-modify-write of that one map re-sent as `PUT /api/settings`, because the store replaces the
+/// whole map whenever the key is present and no narrower endpoint exists — the brief race with a
+/// concurrent settings edit is inherent to the surface. Shares the card's [`Save`] signal, so a
+/// strategy change and an open edit never write past each other, and the failure lands in the same
+/// [`ErrorNote`] the edit save uses.
+#[component]
+fn StrategyControl(
+    combo_name: String,
+    strategies: ReadSignal<Hydrate<ComboStrategiesView>>,
+    set_strategies: WriteSignal<Hydrate<ComboStrategiesView>>,
+    reload_strategies: impl Fn() + Copy + 'static + Send + Sync,
+    save: ReadSignal<Save>,
+    set_save: WriteSignal<Save>,
+) -> impl IntoView {
+    let name = StoredValue::new(combo_name);
+    let encode_failed = StoredValue::new(t!("combos.strategy_encode_failed"));
+
+    // The override's strategy, or empty for "follow the router-wide default". The combo's name is
+    // not reactive, so the derive tracks only the settings signal.
+    let current = Signal::derive(move || {
+        strategies
+            .get()
+            .ready()
+            .and_then(|view| view.combo_strategies.get(&name.get_value()))
+            .and_then(|override_entry| override_entry.fallback_strategy.clone())
+            .unwrap_or_default()
+    });
+    let options = Signal::derive(|| {
+        vec![
+            (String::new(), t!("combos.strategy_default")),
+            (STRATEGY_FALLBACK.to_owned(), t!("combos.strategy_fallback")),
+            (
+                STRATEGY_ROUND_ROBIN.to_owned(),
+                t!("combos.strategy_round_robin"),
+            ),
+            (STRATEGY_FUSION.to_owned(), t!("combos.strategy_fusion")),
+        ]
+    });
+
+    let apply = move |next: String| {
+        if save.get().is_saving() {
+            return;
+        }
+        // Re-read at change time: the write replaces the whole map, so it must carry what the store
+        // holds now, not what the page loaded on mount.
+        let Hydrate::Ready(current) = strategies.get_untracked() else {
+            return;
+        };
+        let mut overrides = current.combo_strategies;
+        let combo_key = name.get_value();
+        apply_override(
+            &mut overrides,
+            &combo_key,
+            (!next.is_empty()).then_some(next),
+        );
+        let Ok(encoded) = encode(&ComboStrategiesPatch {
+            combo_strategies: &overrides,
+        }) else {
+            set_save.set(Save::Refused(encode_failed.get_value()));
+            return;
+        };
+        submit_reporting(
+            set_save,
+            move || async move { request_detailed(Method::Put, "/api/settings", Some(&encoded)).await },
+            move |_| {
+                set_strategies.set(Hydrate::Ready(ComboStrategiesView {
+                    combo_strategies: overrides,
+                }));
+            },
+        );
+    };
+
+    view! {
+        <div class="max-w-56 space-y-1.5">
+            <p class="text-[0.8125rem] font-medium text-foreground">{t!("combos.strategy")}</p>
+            {move || match strategies.get() {
+                Hydrate::Loading => view! { <Skeleton class="h-9 w-full" /> }.into_any(),
+                Hydrate::Failed(error) => {
+                    // The satellite's failure, in the same wording every panel's read failure uses.
+                    // The retry is the destructive-underlined link [`PanelError`] draws, scaled to
+                    // the card, and offered on the same terms [`Panel`] honours `on_retry`: a 404
+                    // or a 403 will not change on its own, and offering to retry one is a false
+                    // promise, so [`ApiError::is_retryable`] decides.
+                    let message = error.message().to_owned();
+                    let retryable = error.is_retryable();
+                    view! {
+                        <div class="flex items-start gap-2">
+                            <p class="text-xs leading-relaxed text-muted-foreground">{message}</p>
+                            {retryable.then(|| {
+                                view! {
+                                    <button
+                                        type="button"
+                                        class="shrink-0 text-xs font-medium text-destructive \
+                                               underline-offset-4 hover:underline"
+                                        on:click=move |_| reload_strategies()
+                                    >
+                                        {t!("error.retry")}
+                                    </button>
+                                }
+                            })}
+                        </div>
+                    }
+                        .into_any()
+                }
+                Hydrate::Ready(_) => {
+                    view! {
+                        <Select
+                            value=current
+                            options=options
+                            on_change=Callback::new(apply)
+                            aria_label=t!("combos.strategy")
+                            disabled=Signal::derive(move || save.get().is_saving())
+                        />
+                    }
+                        .into_any()
+                }
+            }}
+        </div>
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_models;
+    use super::{
+        ComboStrategiesPatch, ComboStrategiesView, StrategyOverride, apply_override, parse_models,
+    };
+    use crate::api::{decode, encode};
+    use std::collections::BTreeMap;
 
     #[test]
     fn models_split_on_commas_and_newlines() {
@@ -458,5 +725,112 @@ mod tests {
         );
         assert!(parse_models("   ").is_empty());
         assert!(parse_models("").is_empty());
+    }
+
+    #[test]
+    fn overrides_decode_out_of_the_settings_projection() {
+        // A realistic slice of `GET /api/settings`: unrelated fields present, and one override
+        // carrying tuning. The decode keeps only what this page renders.
+        let body = r#"{"requireApiKey":false,"tunnelUrl":"http://example.test","comboStrategies":{"fast-pair":{"fallbackStrategy":"fusion","minPanel":3}}}"#;
+        let view = decode::<ComboStrategiesView>(body).expect("decodable");
+        let entry = view.combo_strategies.get("fast-pair").expect("entry");
+        assert_eq!(entry.fallback_strategy.as_deref(), Some("fusion"));
+        assert_eq!(entry.min_panel, Some(3));
+        assert_eq!(entry.straggler_grace_ms, None);
+        assert_eq!(entry.panel_hard_timeout_ms, None);
+        assert!(!view.combo_strategies.contains_key("absent"));
+    }
+
+    #[test]
+    fn tuning_survives_a_strategy_change() {
+        // The store keys fusion tuning off the same entry, so a strategy change that dropped it
+        // would silently reset an operator's panel settings.
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            "fast-pair".to_owned(),
+            StrategyOverride {
+                fallback_strategy: Some("fusion".to_owned()),
+                min_panel: Some(3),
+                straggler_grace_ms: Some(8_000),
+                panel_hard_timeout_ms: Some(45_000),
+            },
+        );
+        apply_override(&mut overrides, "fast-pair", Some("round-robin".to_owned()));
+        let entry = overrides.get("fast-pair").expect("kept");
+        assert_eq!(entry.fallback_strategy.as_deref(), Some("round-robin"));
+        assert_eq!(entry.min_panel, Some(3));
+        assert_eq!(entry.straggler_grace_ms, Some(8_000));
+        assert_eq!(entry.panel_hard_timeout_ms, Some(45_000));
+    }
+
+    #[test]
+    fn the_default_prunes_the_entry() {
+        // An absent key and a key naming the default mean the same thing downstream, so returning
+        // to the default removes the entry, the way upstream's dashboard does.
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            "fast-pair".to_owned(),
+            StrategyOverride {
+                fallback_strategy: Some("fallback".to_owned()),
+                ..StrategyOverride::default()
+            },
+        );
+        apply_override(&mut overrides, "fast-pair", None);
+        assert!(!overrides.contains_key("fast-pair"));
+    }
+
+    #[test]
+    fn the_write_carries_nothing_but_combo_strategies() {
+        // The store replaces the whole map when the key is present and leaves every other settings
+        // field alone when it is absent; the wire shape pins both halves of that bargain. Entries
+        // without tuning serialize with the tuning keys omitted, the same omission the store writes.
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            "a-combo".to_owned(),
+            StrategyOverride {
+                fallback_strategy: Some("round-robin".to_owned()),
+                ..StrategyOverride::default()
+            },
+        );
+        let encoded = encode(&ComboStrategiesPatch {
+            combo_strategies: &overrides,
+        })
+        .expect("encodable");
+        assert_eq!(
+            encoded,
+            r#"{"comboStrategies":{"a-combo":{"fallbackStrategy":"round-robin"}}}"#
+        );
+
+        let tuned = BTreeMap::from([(
+            "b-combo".to_owned(),
+            StrategyOverride {
+                fallback_strategy: Some("fusion".to_owned()),
+                min_panel: Some(3),
+                straggler_grace_ms: Some(8_000),
+                panel_hard_timeout_ms: Some(45_000),
+            },
+        )]);
+        let encoded = encode(&ComboStrategiesPatch {
+            combo_strategies: &tuned,
+        })
+        .expect("encodable");
+        assert_eq!(
+            encoded,
+            r#"{"comboStrategies":{"b-combo":{"fallbackStrategy":"fusion","minPanel":3,"stragglerGraceMs":8000,"panelHardTimeoutMs":45000}}}"#
+        );
+    }
+
+    #[test]
+    fn the_written_map_round_trips_back_through_the_store() {
+        // What this page sends is what the store's own `SettingsRequest` would parse: decode the
+        // written payload the way the projection would render it again.
+        let mut overrides = BTreeMap::new();
+        apply_override(&mut overrides, "fast-pair", Some("fusion".to_owned()));
+        let encoded = encode(&ComboStrategiesPatch {
+            combo_strategies: &overrides,
+        })
+        .expect("encodable");
+        let view = decode::<ComboStrategiesView>(&encoded).expect("decodable");
+        assert_eq!(view.combo_strategies, overrides);
     }
 }
