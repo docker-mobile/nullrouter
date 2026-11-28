@@ -1,0 +1,21 @@
+[Unit]
+Description=NullRouter debug stack with hot reload
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/nullrouter
+Environment=NULLROUTER_BASE_PORT=20128
+Environment=NULLROUTER_STATE_FILE=/root/nullrouter/nullrouter-state.json
+Environment=RUST_LOG=info
+ExecStart=/root/nullrouter/scripts/dev.sh
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65535
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

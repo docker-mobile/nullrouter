@@ -1,0 +1,39 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "formatter": true,
+  "lsp": true,
+  "watcher": {
+    "ignore": ["target/**", ".dev-logs/**", "services/dashboard-actix/static/pkg/**", "node_modules/**"]
+  },
+  "references": {
+    "nullrouter-docs": {
+      "path": "docs",
+      "description": "Architecture, API reference, provider setup, routing, diagnostics, benchmarks"
+    },
+    "nullrouter-wiki": {
+      "path": "wiki",
+      "description": "Extended guides and localized diagnostics"
+    }
+  },
+  "commands": {
+    "dev-status": {
+      "description": "Health-check the running NullRouter stack and report port reachability",
+      "template": "Check the NullRouter dev stack health: run `curl -fsS http://127.0.0.1:20128/api/health` and `curl -fsS http://127.0.0.1:20134/health`, then `systemctl is-active nullrouter-dev` and `journalctl -u nullrouter-dev -n 40 --no-pager` if anything is down. Summarize status and the exact failing log lines."
+    },
+    "dev-logs": {
+      "description": "Tail logs from the NullRouter services",
+      "template": "Show the last 80 lines of each relevant log in /root/nullrouter/.dev-logs/ for the service(s) the user asks about. If no service is named, show nullrouter-gateway, nullrouter-runtime and nullrouter-state. Highlight errors and warnings only after showing the raw tail."
+    },
+    "dev-restart": {
+      "description": "Rebuild and restart the live development stack",
+      "template": "Restart the NullRouter dev stack with `systemctl restart nullrouter-dev`, then wait for `curl -fsS http://127.0.0.1:20128/api/health` to succeed. Report the dashboard URL and any startup errors from `journalctl -u nullrouter-dev -n 40 --no-pager`."
+    },
+    "check": {
+      "description": "Run the full Rust verification suite",
+      "template": "Run, in order: `cargo fmt --all -- --check`, `cargo clippy --workspace --exclude nullrouter-dashboard-wasm --all-targets`, and `cargo test --workspace --exclude nullrouter-dashboard-wasm`. Fix any failures you can with minimal changes, then report a concise pass/fail summary. Do not commit."
+    }
+  },
+  "experimental": {
+    "todo": true
+  }
+}
