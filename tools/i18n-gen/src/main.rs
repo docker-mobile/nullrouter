@@ -290,9 +290,11 @@ fn collect_keys(source_dir: &Path) -> Result<BTreeSet<String>, String> {
                 // `format!("`, so a formatting string like `format!("{value:.2}%")` in a page that has
                 // nothing to do with i18n was collected as a message key -- and reported as one that 35
                 // locale files were missing.
-                let bounded = start == 0
-                    || !rest.as_bytes()[start - 1].is_ascii_alphanumeric()
-                        && rest.as_bytes()[start - 1] != b'_';
+                let previous = start
+                    .checked_sub(1)
+                    .and_then(|index| rest.as_bytes().get(index));
+                let bounded =
+                    previous.is_none_or(|&byte| !byte.is_ascii_alphanumeric() && byte != b'_');
                 if !bounded {
                     rest = &rest[start + call.len()..];
                     continue;
