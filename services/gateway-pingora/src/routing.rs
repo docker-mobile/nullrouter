@@ -24,6 +24,8 @@ pub(crate) fn route_for_path(path: &str) -> RouteKind {
         RouteKind::Events
     } else if is_auth_path(path) {
         RouteKind::Auth
+    } else if is_api_manifest_path(path) {
+        RouteKind::Api
     } else if is_runtime_path(path) {
         RouteKind::Runtime
     } else if is_catalog_path(path) {
@@ -37,6 +39,15 @@ pub(crate) fn route_for_path(path: &str) -> RouteKind {
 
 fn is_auth_path(path: &str) -> bool {
     path == "/api/auth" || path.starts_with("/api/auth/")
+}
+
+/// The provider plugin manifest lives on the api service, but its path sits under
+/// `/api/v1/`, which the runtime mirror claims — runtime is double-mounted there so
+/// its inference surface and the OpenAI paths share one origin. Listed exactly
+/// rather than prefix-rewritten: only this one api surface collides today, and a
+/// broader rule would start taking runtime's real `/api/v1/*` inference paths.
+fn is_api_manifest_path(path: &str) -> bool {
+    path == "/api/v1/provider-plugin-manifest"
 }
 
 fn is_events_path(path: &str) -> bool {

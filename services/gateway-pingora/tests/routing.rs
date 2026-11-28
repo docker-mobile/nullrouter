@@ -20,6 +20,21 @@ fn route_for_path_selects_catalog_when_path_is_catalog_or_state_api() {
 }
 
 #[test]
+fn route_for_path_selects_api_for_the_provider_plugin_manifest() {
+    // Given: the gateway has the default internal upstream map.
+    let config = GatewayConfig::default();
+
+    // When: the manifest path is routed next to a runtime /api/v1 path.
+    let manifest = config.route_for_path("/api/v1/provider-plugin-manifest");
+    let inference = config.route_for_path("/api/v1/chat/completions");
+
+    // Then: the manifest is sent to the api service although its path sits under
+    // /api/v1/, and the runtime mirror keeps the real inference paths.
+    assert_eq!(manifest, RouteKind::Api);
+    assert_eq!(inference, RouteKind::Runtime);
+}
+
+#[test]
 fn route_for_path_selects_runtime_when_path_is_v1_or_v1beta() {
     // Given: the gateway has the default internal upstream map.
     let config = GatewayConfig::default();
