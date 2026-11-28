@@ -25,6 +25,7 @@
 /inspire/
 
 # ---- Agent / tooling scratch ----
+.dev-logs/
 .omo/
 .omo-todos.md
 .codegraph
