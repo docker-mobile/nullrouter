@@ -26,6 +26,7 @@
 
 # ---- Agent / tooling scratch ----
 .dev-logs/
+.playwright-mcp/
 .omo/
 .omo-todos.md
 .codegraph
