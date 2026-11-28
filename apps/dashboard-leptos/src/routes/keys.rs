@@ -10,6 +10,7 @@
 use leptos::prelude::*;
 
 use crate::t;
+use crate::ui::use_toasts;
 
 use crate::api::{Hydrate, Save, decode, encode, load, post, put, submit};
 use crate::routes::types::{ApiKeyRow, CreateKeyBody, CreatedKey, KeysList, UpdateKeyBody};
@@ -30,6 +31,7 @@ pub fn Keys() -> impl IntoView {
     let (save, set_save) = signal(Save::Idle);
     let (name, set_name) = signal(String::new());
     let (created_secret, set_created_secret) = signal(None::<String>);
+    let toasts = use_toasts();
 
     let reload = move || {
         set_keys.set(Hydrate::Loading);
@@ -110,7 +112,17 @@ pub fn Keys() -> impl IntoView {
                                                 ButtonVariant::Outline,
                                                 ButtonSize::Default,
                                             )
-                                            on:click=move |_| copy_to_clipboard(&value)
+                                            on:click=move |_| {
+                                                let text = value.clone();
+                                                let toasts = toasts;
+                                                leptos::task::spawn_local(async move {
+                                                    if copy_to_clipboard(&text).await {
+                                                        toasts.success("Key copied to clipboard.");
+                                                    } else {
+                                                        toasts.error("Could not copy the key.");
+                                                    }
+                                                });
+                                            }
                                         >
                                             <Icon name=IconName::Copy class="size-4" />
                                             {copy_label.clone()}
@@ -178,22 +190,22 @@ pub fn Keys() -> impl IntoView {
     }
 }
 
-/// Copy a string the user cannot see again.
-///
-/// Fire-and-forget: the clipboard API is refused outside a secure context and on a permission prompt
-/// the user dismisses, and there is nothing useful to say about either failure here -- the key is on
-/// screen and can be selected by hand.
-#[allow(
-    clippy::missing_const_for_fn,
-    reason = "calls into JS on wasm32, which is not const"
-)]
-fn copy_to_clipboard(value: &str) {
-    #[cfg(target_arch = "wasm32")]
-    if let Some(window) = web_sys::window() {
-        let _ = window.navigator().clipboard().write_text(value);
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = value;
+/// Copy a string the user cannot see again. The outcome is reported so a silently refused clipboard
+/// does not leave a "copied" button looking successful.
+#[cfg(target_arch = "wasm32")]
+async fn copy_to_clipboard(value: &str) -> bool {
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    wasm_bindgen_futures::JsFuture::from(window.navigator().clipboard().write_text(value))
+        .await
+        .is_ok()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::unused_async, reason = "mirrors the wasm signature")]
+async fn copy_to_clipboard(_value: &str) -> bool {
+    false
 }
 
 #[component]

@@ -21,13 +21,20 @@
 //! - **`xl` and up**: the rail's labels are always visible, because there is room for them and an
 //!   operator on a wide screen is looking at a great deal of tabular data and needs the map.
 
+use std::collections::BTreeSet;
+
 use leptos::prelude::*;
+use leptos_router::NavigateOptions;
 use leptos_router::components::{A, Outlet};
-use leptos_router::hooks::use_location;
+use leptos_router::hooks::{use_location, use_navigate};
 
 use crate::api::Hydrate;
+use crate::i18n::Locale;
 use crate::theme::{Selection, use_theme};
-use crate::ui::{Icon, IconName, Menu, MenuItem, MenuSeparator, MenuTriggerVariant};
+use crate::ui::{
+    CommandItem, CommandPalette, Icon, IconName, Kbd, Menu, MenuItem, MenuSeparator,
+    MenuTriggerVariant, Tooltip, TooltipSide,
+};
 
 /// One destination in the sidebar.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -220,6 +227,38 @@ pub fn item_for_path(path: &str) -> Option<(Option<&'static NavGroup>, NavItem)>
         .max_by_key(|(_, item)| item.path.len())
 }
 
+/// Whether an interface language reads right-to-left.
+///
+/// The locale catalogue includes Arabic, Persian, Hebrew and Urdu. Matching the base subtag means a
+/// regional variant (`ar-EG`) gets the same layout as its base language without a new table entry.
+pub fn is_rtl(tag: &str) -> bool {
+    tag.split(['-', '_'])
+        .next()
+        .is_some_and(|base| matches!(base, "ar" | "fa" | "he" | "ur"))
+}
+
+/// The command palette's catalogue: exactly the destinations the navigation already advertises.
+///
+/// No extra commands are invented here. If a destination is not in [`NAV_GROUPS`], it is not a
+/// command the shell can promise to open.
+pub fn command_catalogue(locale: &Locale) -> Vec<CommandItem> {
+    NAV_GROUPS
+        .iter()
+        .flat_map(|group| {
+            let section = locale.get(group.key).to_owned();
+            group.items.iter().map(move |item| CommandItem {
+                id: item.path.to_owned(),
+                label: locale.get(item.key).to_owned(),
+                description: Some(section.clone()),
+                icon: Some(item.icon),
+                href: item.path.to_owned(),
+                group: section.clone(),
+                keywords: vec![item.path.to_owned()],
+            })
+        })
+        .collect()
+}
+
 /// The frame nested dashboard routes render inside.
 #[component]
 pub fn DashboardFrame() -> impl IntoView {
@@ -254,16 +293,81 @@ pub fn Shell(children: Children) -> impl IntoView {
     };
     provide_context(sidebar);
     let location = use_location();
+    let locale = crate::i18n::use_locale();
+    let direction_tag = locale.tag.clone();
+    let command_locale = locale.clone();
 
-    // A destination change closes the drawer. Without this the drawer stays over the page the user
-    // navigated to, which reads as a navigation that did not happen.
-    Effect::new(move |_| {
-        let _ = location.pathname.get();
-        sidebar.drawer_open.set(false);
+    // Navigation groups start open; the active one is re-opened on every destination change so a
+    // deep link never lands in a collapsed section.
+    let open_groups = RwSignal::new(
+        NAV_GROUPS
+            .iter()
+            .map(|group| group.key)
+            .collect::<BTreeSet<_>>(),
+    );
+    let toggle_group = Callback::new(move |key: &'static str| {
+        open_groups.update(|groups| {
+            if !groups.remove(key) {
+                groups.insert(key);
+            }
+        });
     });
 
+    // A destination change closes the drawer and returns focus to the control that opened it.
+    let toggle = NodeRef::<leptos::html::Button>::new();
+    Effect::new(move |_| {
+        let path = location.pathname.get();
+        if sidebar.drawer_open.get_untracked() {
+            sidebar.drawer_open.set(false);
+            if let Some(button) = toggle.get() {
+                let _ = button.focus();
+            }
+        }
+        if let Some((Some(group), _)) = item_for_path(&path) {
+            open_groups.update(|groups| {
+                groups.insert(group.key);
+            });
+        }
+    });
+
+    // The whole command catalogue comes from the navigation table. The query, selection and open
+    // flag live here, so the palette itself stays fully controlled.
+    let commands = Signal::derive(move || command_catalogue(&command_locale));
+    let (command_open, set_command_open) = signal(false);
+    let (command_query, set_command_query) = signal(String::new());
+    let (command_selected, set_command_selected) = signal(0usize);
+    let navigate = use_navigate();
+    let run_command = Callback::new(move |item: CommandItem| {
+        navigate(&item.href, NavigateOptions::default());
+    });
+    let open_command = Callback::new(move |()| {
+        set_command_query.set(String::new());
+        set_command_selected.set(0);
+        set_command_open.set(true);
+    });
+
+    // Cmd-K / Ctrl-K is the one global shortcut. It is registered on the window rather than on a
+    // text field, so it works no matter which panel has focus.
+    window_event_listener(
+        leptos::ev::keydown,
+        move |event: leptos::ev::KeyboardEvent| {
+            if (event.meta_key() || event.ctrl_key()) && event.key().eq_ignore_ascii_case("k") {
+                event.prevent_default();
+                open_command.run(());
+            }
+        },
+    );
+
     view! {
-        <div class="min-h-dvh bg-background text-foreground">
+        <div class="min-h-dvh bg-background text-foreground" dir=move || if is_rtl(&direction_tag) { "rtl" } else { "ltr" }>
+            <a
+                href="#main"
+                class="sr-only focus:not-sr-only focus:fixed focus:start-3 focus:top-3 focus:z-[60] \
+                       focus:rounded-md focus:bg-primary focus:px-3 focus:py-2 focus:text-sm \
+                       focus:font-medium focus:text-primary-foreground"
+            >
+                "Skip to content"
+            </a>
             {move || {
                 sidebar
                     .drawer_open
@@ -273,51 +377,79 @@ pub fn Shell(children: Children) -> impl IntoView {
                             <button
                                 type="button"
                                 class="fixed inset-0 z-30 bg-black/50 backdrop-blur-[1px] \
-                                       animate-in fade-in duration-150 md:hidden"
+                                       animate-in fade-in duration-[120ms] md:hidden"
                                 aria-label="Close navigation"
-                                on:click=move |_| sidebar.drawer_open.set(false)
+                                on:click=move |_| {
+                                    sidebar.drawer_open.set(false);
+                                    if let Some(button) = toggle.get() {
+                                        let _ = button.focus();
+                                    }
+                                }
                             />
                         }
                     })
             }}
 
-            <SidebarRail />
+            <SidebarRail
+                open_groups=open_groups
+                on_toggle_group=toggle_group
+                on_open_command=open_command
+            />
 
             // The content column's inset tracks the rail's width, and both come from the same signal.
-            // The rail is `fixed` rather than a flex sibling because a full-height sticky column
-            // cannot be expressed as a flex item without the content column also becoming sticky.
+            // Logical padding keeps the inset on the same side when the interface is RTL.
             <div
-                class="flex min-h-dvh flex-col transition-[padding] duration-200 ease-out md:pl-14"
-                class=("md:pl-60", move || !sidebar.collapsed.get())
+                class="flex min-h-dvh flex-col transition-[padding] duration-200 ease-out md:ps-14"
+                class=("md:ps-60", move || !sidebar.collapsed.get())
             >
-                <Topbar />
+                <Topbar on_open_command=open_command toggle_ref=toggle />
                 // min-w-0 on this element: without it a wide table inside a flex child refuses to
                 // shrink and pushes the whole layout sideways instead of scrolling in its own box.
-                <main class="mx-auto w-full min-w-0 max-w-[100rem] flex-1 px-4 pb-20 pt-5 \
+                <main id="main" class="mx-auto w-full min-w-0 max-w-[100rem] flex-1 px-4 pb-20 pt-5 \
                              sm:px-6 lg:px-8">
                     {children()}
                 </main>
             </div>
+
+            <CommandPalette
+                open=command_open
+                on_open_change=Callback::new(move |next: bool| set_command_open.set(next))
+                items=commands
+                query=command_query
+                on_query_change=Callback::new(move |text: String| set_command_query.set(text))
+                selected=command_selected
+                on_select=Callback::new(move |index: usize| set_command_selected.set(index))
+                on_run=run_command
+            />
         </div>
     }
 }
 
 /// The persistent navigation rail.
 #[component]
-fn SidebarRail() -> impl IntoView {
+fn SidebarRail(
+    /// Which groups are expanded. Owned by `Shell`, so the choice survives navigation.
+    open_groups: RwSignal<BTreeSet<&'static str>>,
+    /// Called with a group key when its heading is toggled.
+    on_toggle_group: Callback<&'static str>,
+    /// Opens the command palette.
+    on_open_command: Callback<()>,
+) -> impl IntoView {
     let sidebar = expect_context::<Sidebar>();
     let location = use_location();
     let locale = crate::i18n::use_locale();
+    let rtl = is_rtl(&locale.tag);
 
     let collapsed = move || sidebar.collapsed.get();
 
     view! {
         <aside
-            class="fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-sidebar-border \
+            class="fixed inset-y-0 start-0 z-40 flex w-60 flex-col border-e border-sidebar-border \
                    bg-sidebar text-sidebar-foreground \
                    transition-[width,transform] duration-200 ease-out \
-                   max-md:-translate-x-full max-md:shadow-2xl \
-                   md:z-40 md:translate-x-0"
+                   max-md:shadow-2xl md:z-40 md:translate-x-0"
+            class=("max-md:-translate-x-full", move || !rtl && !sidebar.drawer_open.get())
+            class=("max-md:translate-x-full", move || rtl && !sidebar.drawer_open.get())
             class=("max-md:translate-x-0", move || sidebar.drawer_open.get())
             class=("md:w-14", move || collapsed())
         >
@@ -338,6 +470,30 @@ fn SidebarRail() -> impl IntoView {
                 </A>
             </div>
 
+            <div class="px-2 pb-2">
+                <Tooltip label="Search pages (⌘K)" side=TooltipSide::End>
+                    <button
+                        type="button"
+                        class="flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 \
+                               text-[0.8125rem] font-medium text-sidebar-foreground/70 \
+                               outline-none transition-colors hover:bg-sidebar-accent/60 \
+                               hover:text-sidebar-accent-foreground \
+                               focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                        aria-label="Search pages"
+                        aria-keyshortcuts="Meta+K Control+K"
+                        on:click=move |_| on_open_command.run(())
+                    >
+                        <Icon name=IconName::Search class="size-4 shrink-0" />
+                        <span class="flex-1 truncate text-start" class=("md:opacity-0", move || collapsed())>
+                            "Search"
+                        </span>
+                        <span class=("md:opacity-0", move || collapsed())>
+                            <Kbd key="⌘K" />
+                        </span>
+                    </button>
+                </Tooltip>
+            </div>
+
             <nav
                 class="flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-2 pb-4 pt-1"
                 aria-label=locale.get("nav.label").to_owned()
@@ -345,11 +501,16 @@ fn SidebarRail() -> impl IntoView {
                 {NAV_GROUPS
                     .iter()
                     .map(|group| {
+                        let key = group.key;
+                        let open = Signal::derive(move || open_groups.get().contains(key));
+                        let toggle = on_toggle_group;
                         view! {
                             <NavSection
                                 group=*group
                                 collapsed=collapsed
                                 location=location.pathname
+                                open=open
+                                on_toggle_group=toggle
                             />
                         }
                     })
@@ -367,31 +528,72 @@ fn NavSection(
     group: NavGroup,
     collapsed: impl Fn() -> bool + Copy + Send + Sync + 'static,
     location: Memo<String>,
+    open: Signal<bool>,
+    on_toggle_group: Callback<&'static str>,
 ) -> impl IntoView {
     let locale = crate::i18n::use_locale();
     let heading = locale.get(group.key).to_owned();
+    let collapsed_heading = heading.clone();
+    let expanded_heading = heading.clone();
+    let key = group.key;
 
     view! {
         <div class="space-y-0.5">
-            // The heading is hidden rather than removed when collapsed: its vertical space is what
-            // separates the groups, and losing that turns the rail into one undifferentiated column.
-            <p
-                class="px-2.5 pb-1 text-[0.6875rem] font-medium uppercase tracking-wider \
-                       text-muted-foreground/80 transition-opacity duration-150"
-                class=("opacity-0", move || collapsed())
-                aria-hidden=move || collapsed().to_string()
-            >
-                {heading}
-            </p>
-            {group
-                .items
-                .iter()
-                .map(|item| {
+            // Collapsed: the heading is present but transparent, so its space keeps groups apart.
+            // Expanded: it becomes a real disclosure control with an accessible state.
+            {move || {
+                if collapsed() {
                     view! {
-                        <NavLink item=*item collapsed=collapsed location=location />
+                        <p
+                            class="px-2.5 pb-1 text-[0.6875rem] font-medium uppercase tracking-wider \
+                                   text-muted-foreground/80 opacity-0"
+                            aria-hidden="true"
+                        >
+                            {collapsed_heading.clone()}
+                        </p>
                     }
-                })
-                .collect_view()}
+                        .into_any()
+                } else {
+                    view! {
+                        <button
+                            type="button"
+                            class="flex w-full items-center justify-between gap-2 rounded-md px-2.5 \
+                                   py-1 text-start text-[0.6875rem] font-medium uppercase \
+                                   tracking-wider text-muted-foreground/80 outline-none \
+                                   transition-colors hover:text-foreground \
+                                   focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                            aria-expanded=move || open.get().to_string()
+                            on:click=move |_| on_toggle_group.run(key)
+                        >
+                            <span class="truncate">{expanded_heading.clone()}</span>
+                            <span class=("rotate-180", move || open.get())>
+                                <Icon
+                                    name=IconName::ChevronDown
+                                    class="size-3 shrink-0 transition-transform duration-[120ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+                                />
+                            </span>
+                        </button>
+                    }
+                        .into_any()
+                }
+            }}
+            {move || {
+                if collapsed() || open.get() {
+                    Some(
+                        group
+                            .items
+                            .iter()
+                            .map(|item| {
+                                view! {
+                                    <NavLink item=*item collapsed=collapsed location=location />
+                                }
+                            })
+                            .collect_view(),
+                    )
+                } else {
+                    None
+                }
+            }}
         </div>
     }
 }
@@ -405,7 +607,8 @@ fn NavLink(
 ) -> impl IntoView {
     let locale = crate::i18n::use_locale();
     let label = locale.get(item.key).to_owned();
-    let title = label.clone();
+    let link_label = label.clone();
+    let tip_label = label.clone();
 
     // The dashboard root would otherwise match every child route as a prefix and light up alongside
     // whichever section is actually open.
@@ -421,39 +624,53 @@ fn NavLink(
     });
 
     view! {
-        <A
-            href=item.path
-            attr:class=move || {
-                let base = "group relative flex h-8 items-center gap-2.5 rounded-md px-2.5 \
-                            text-[0.8125rem] font-medium outline-none transition-colors \
-                            focus-visible:ring-[3px] focus-visible:ring-ring/50";
-                let state = if active.get() {
-                    "bg-sidebar-accent text-sidebar-accent-foreground"
-                } else {
-                    "text-sidebar-foreground/70 hover:bg-sidebar-accent/60 \
-                     hover:text-sidebar-accent-foreground"
-                };
-                format!("{base} {state}")
+        {move || {
+            // A fresh binding per render: `view!` consumes what it reads, so reusing `link_label`
+            // here would make this closure FnOnce and the shell would only mount one link.
+            let label_for_link = link_label.clone();
+            let link = view! {
+                <A
+                    href=item.path
+                    attr:class=move || {
+                        let base = "group relative flex h-8 items-center gap-2.5 rounded-md px-2.5 \
+                                    text-[0.8125rem] font-medium outline-none transition-colors \
+                                    focus-visible:ring-[3px] focus-visible:ring-ring/50";
+                        let state = if active.get() {
+                            "bg-sidebar-accent text-sidebar-accent-foreground"
+                        } else {
+                            "text-sidebar-foreground/70 hover:bg-sidebar-accent/60 \
+                             hover:text-sidebar-accent-foreground"
+                        };
+                        format!("{base} {state}")
+                    }
+                    attr:aria-current=move || active.get().then_some("page")
+                >
+                    // The active marker is a bar on the leading edge rather than a background alone:
+                    // a tinted row in a list of tinted hovers is easy to lose.
+                    <span
+                        class="absolute inset-y-1 start-0 w-0.5 rounded-full bg-primary \
+                               transition-opacity duration-150"
+                        class=("opacity-0", move || !active.get())
+                        aria-hidden="true"
+                    />
+                    <Icon name=item.icon class="size-4 shrink-0" />
+                    <span
+                        class="truncate transition-opacity duration-150"
+                        class=("opacity-0", move || collapsed())
+                    >
+                        {label_for_link}
+                    </span>
+                </A>
+            };
+            // A collapsed link still contains its name in the DOM, so a screen reader already has
+            // it; the tooltip is the visual substitute for the removed `title` attribute.
+            if collapsed() {
+                view! { <Tooltip label=tip_label.clone() side=TooltipSide::End>{link}</Tooltip> }
+                    .into_any()
+            } else {
+                link.into_any()
             }
-            attr:title=title
-            attr:aria-current=move || active.get().then_some("page")
-        >
-            // The active marker is a bar on the leading edge rather than a background alone: a tinted
-            // row in a list of tinted hovers is easy to lose, and a 2px bar reads at a glance.
-            <span
-                class="absolute inset-y-1 left-0 w-0.5 rounded-full bg-primary transition-opacity \
-                       duration-150"
-                class=("opacity-0", move || !active.get())
-                aria-hidden="true"
-            />
-            <Icon name=item.icon class="size-4 shrink-0" />
-            <span
-                class="truncate transition-opacity duration-150"
-                class=("opacity-0", move || collapsed())
-            >
-                {label.clone()}
-            </span>
-        </A>
+        }}
     }
 }
 
@@ -524,7 +741,12 @@ pub fn Logo() -> impl IntoView {
 
 /// The top bar: the drawer toggle, a breadcrumb, and the account controls.
 #[component]
-fn Topbar() -> impl IntoView {
+fn Topbar(
+    /// Opens the command palette.
+    on_open_command: Callback<()>,
+    /// The nav toggle, so closing the drawer can return focus to where it started.
+    toggle_ref: NodeRef<leptos::html::Button>,
+) -> impl IntoView {
     let sidebar = expect_context::<Sidebar>();
 
     view! {
@@ -534,6 +756,7 @@ fn Topbar() -> impl IntoView {
                        border-border bg-background/85 px-3 backdrop-blur-md sm:px-4">
             <button
                 type="button"
+                node_ref=toggle_ref
                 class="grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground \
                        outline-none transition-colors hover:bg-accent hover:text-accent-foreground \
                        focus-visible:ring-[3px] focus-visible:ring-ring/50"
@@ -555,6 +778,20 @@ fn Topbar() -> impl IntoView {
             <div class="flex-1" />
 
             <div class="flex shrink-0 items-center gap-1">
+                <button
+                    type="button"
+                    class="hidden h-8 items-center gap-2 rounded-md border border-input \
+                           bg-background px-2.5 text-xs text-muted-foreground outline-none \
+                           transition-colors hover:bg-accent hover:text-accent-foreground \
+                           focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:flex"
+                    aria-label="Search pages"
+                    aria-keyshortcuts="Meta+K Control+K"
+                    on:click=move |_| on_open_command.run(())
+                >
+                    <Icon name=IconName::Search class="size-3.5" />
+                    <span>"Search"</span>
+                    <Kbd key="⌘K" />
+                </button>
                 <ThemeMenu />
                 <LanguageMenu />
                 <AccountMenu />
@@ -601,7 +838,7 @@ fn Breadcrumb() -> impl IntoView {
                 let section = group.map(|group| {
                     view! {
                         <>
-                            <Icon name=IconName::ChevronRight class="size-3.5 shrink-0 text-muted-foreground/50" />
+                            <Icon name=IconName::ChevronRight class="size-3.5 shrink-0 text-muted-foreground/50 rtl:rotate-180" />
                             <span class="truncate text-muted-foreground">{group}</span>
                         </>
                     }
@@ -609,7 +846,7 @@ fn Breadcrumb() -> impl IntoView {
                 let leaf = item.map(|item| {
                     view! {
                         <>
-                            <Icon name=IconName::ChevronRight class="size-3.5 shrink-0 text-muted-foreground/50" />
+                            <Icon name=IconName::ChevronRight class="size-3.5 shrink-0 text-muted-foreground/50 rtl:rotate-180" />
                             <span class="truncate font-medium text-foreground">{item}</span>
                         </>
                     }
@@ -852,7 +1089,8 @@ fn viewport_is_narrow() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{NAV_GROUPS, all_nav_items, item_for_path};
+    use super::{NAV_GROUPS, all_nav_items, command_catalogue, is_rtl, item_for_path};
+    use crate::i18n::Locale;
 
     #[test]
     fn every_nav_item_is_complete() {
@@ -1002,5 +1240,25 @@ mod tests {
         // The status fallback route renders for these, and a breadcrumb that invented a name for it
         // would be a guess.
         assert!(item_for_path("/nonsense").is_none());
+    }
+
+    #[test]
+    fn rtl_languages_are_detected_by_base_subtag() {
+        for tag in ["ar", "ar-EG", "fa", "he-IL", "ur"] {
+            assert!(is_rtl(tag), "{tag} should lay out right-to-left");
+        }
+        for tag in ["en-US", "de", "zh-CN", "id", "pt-BR"] {
+            assert!(!is_rtl(tag), "{tag} should lay out left-to-right");
+        }
+    }
+
+    #[test]
+    fn command_catalogue_contains_exactly_the_navigation() {
+        let locale = Locale::embedded();
+        let commands = command_catalogue(&locale);
+        assert_eq!(commands.len(), all_nav_items().count());
+        for item in all_nav_items() {
+            assert!(commands.iter().any(|command| command.href == item.1.path));
+        }
     }
 }

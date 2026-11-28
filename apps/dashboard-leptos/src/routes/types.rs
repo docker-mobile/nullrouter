@@ -342,7 +342,9 @@ pub struct ModelTestBody<'a> {
     pub kind: &'a str,
 }
 
-/// The shape of GET /api/state: connections and combos.
+/// A dashboard view model joining connections from `GET /api/providers` with combos from
+/// `GET /api/combos`. There is no `/api/state` endpoint; this shape is assembled in the UI from
+/// the two live reads (see `routes::overview::combine_state`).
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StateView {

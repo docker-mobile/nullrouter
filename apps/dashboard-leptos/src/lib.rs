@@ -51,6 +51,9 @@ pub fn App() -> impl leptos::IntoView {
     use leptos_router::path;
 
     theme::provide_theme();
+    // The toast queue is installed before anything renders, so a write in the first mounted panel
+    // can report its outcome through the host below.
+    let _ = ui::toast::provide_toasts();
 
     // Synchronous: the embedded catalogue needs no await, so the router below renders on the first
     // frame with real labels.
@@ -68,6 +71,7 @@ pub fn App() -> impl leptos::IntoView {
                 <Route path=path!("/callback") view=routes::Callback />
                 <ParentRoute path=path!("/dashboard") view=shell::DashboardFrame>
                     <Route path=path!("") view=routes::Overview />
+                    <Route path=path!("health") view=routes::Health />
                     <Route path=path!("chat") view=routes::Chat />
                     <Route path=path!("providers") view=routes::Providers />
                     <Route path=path!("providers/:id") view=routes::providers::Provider />
@@ -79,6 +83,7 @@ pub fn App() -> impl leptos::IntoView {
                     <Route path=path!("users") view=routes::Users />
                     <Route path=path!("sso") view=routes::Sso />
                     <Route path=path!("usage") view=routes::Usage />
+                    <Route path=path!("usage/request-details") view=routes::RequestDetailsPage />
                     <Route path=path!("logs") view=routes::Logs />
                     <Route path=path!("cli-tools") view=routes::CliTools />
                     <Route path=path!("pxpipe") view=routes::Pxpipe />
@@ -94,5 +99,6 @@ pub fn App() -> impl leptos::IntoView {
                 </ParentRoute>
             </Routes>
         </Router>
+        <ui::toast::ToastHost />
     }
 }

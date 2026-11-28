@@ -106,10 +106,7 @@ pub fn Spinner(
 /// A neutral loading block, for a panel that is not a [`super::page::Panel`].
 #[component]
 pub fn Skeleton(#[prop(optional, into)] class: Option<String>) -> impl IntoView {
-    let class = format!(
-        "rounded bg-muted animate-pulse {}",
-        class.unwrap_or_default()
-    );
+    let class = format!("nr-shimmer rounded bg-muted {}", class.unwrap_or_default());
     view! { <div class=class aria-hidden="true" /> }
 }
 
@@ -174,7 +171,7 @@ pub fn ErrorNote(
     #[prop(optional, into)] class: Option<String>,
 ) -> impl IntoView {
     let class = format!(
-        "flex items-start gap-2 text-[0.8125rem] leading-relaxed text-destructive {}",
+        "nr-error-shake flex items-start gap-2 text-[0.8125rem] leading-relaxed text-destructive {}",
         class.unwrap_or_default(),
     );
     view! {

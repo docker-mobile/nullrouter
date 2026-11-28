@@ -223,6 +223,159 @@ Square Sun Tag Terminal Trash Users Wifi X Zap`.
 - `RelativeTime { value: String, class }` — monospace timestamp, em dash when empty.
 - `or_dash(&str) -> String` — free function, `"—"` for blank.
 
+## Phase 1 additions
+
+### `Toasts` and `ToastHost` (`crate::ui::toast`)
+`provide_toasts()` installs one queue in context at the app root and publishes a process-wide handle
+for the write helpers in `crate::api`. A toast is a plain value (`id`, `tone`, `message`, `detail`)
+with **no state prop**; the host owns the queue and dismisses by id.
+
+- `Toasts::success(msg)`, `Toasts::error(msg)`, `Toasts::push(tone, msg, detail)`, `Toasts::dismiss(id)`, `Toasts::clear()`.
+- `use_toasts() -> Toasts` from any component; `global_toasts() -> Option<Toasts>` for non-component callers.
+- `<ToastHost />` is mounted once in `App`, after `<Router>`.
+- Dismissal is CSS-driven: the `.nr-toast-progress` animation ends and fires `on:animationend`. Under
+  `prefers-reduced-motion` the animation is disabled and the toast stays until closed.
+- `crate::api::submit` and `submit_reporting` already emit a generic success/failure toast. Do not add
+  a second toast at a call site unless the message adds information.
+
+### `Tooltip`
+`Tooltip { label: String (required, into), side: Option<TooltipSide> (Top default), class, children }`.
+Pure CSS (`group/nr-tip` + `group-focus-within`), no signal. The bubble is `aria-hidden`; the trigger
+keeps its own accessible name. `TooltipSide::Start`/`End` use logical properties for RTL.
+
+### `CommandPalette`
+Fully controlled; all props required.
+
+| prop | type |
+|---|---|
+| `open` | `Signal<bool>` |
+| `on_open_change` | `Callback<bool>` |
+| `items` | `Signal<Vec<CommandItem>>` |
+| `query` | `Signal<String>` |
+| `on_query_change` | `Callback<String>` |
+| `selected` | `Signal<usize>` |
+| `on_select` | `Callback<usize>` |
+| `on_run` | `Callback<CommandItem>` |
+
+`CommandItem { id, label, description, icon, href, group, keywords }`. The shell owns the flags and
+builds `items` from `NAV_GROUPS` only. Cmd-K/Ctrl-K is registered once with `window_event_listener`.
+Pure helpers: `filter_commands`, `group_commands`, `move_selection`.
+
+### `BarChart`, `ChartDatum`, `ChartTone`
+`BarChart { title: String, description: Option<String>, data: Signal<Vec<ChartDatum>>, class }`.
+`ChartDatum { label, value, amount }` — `amount` sizes the bar, `value` is the formatted number.
+No series is invented: pass only values the API returned. Bars use `bg-chart-1..5` tokens, carry
+`role="img"` and an `aria-label` containing every label/value pair. `ratios()` is unit-tested.
+
+### Motion classes in `styles/input.css`
+Use these instead of ad-hoc keyframe utilities:
+
+| class | effect |
+|---|---|
+| `nr-page-enter` | 240ms page entrance |
+| `nr-panel-enter` | 180ms panel/data entrance |
+| `nr-stagger` | stagger direct children 0/40/80/120/160ms (total ≤ 400ms) |
+| `nr-shimmer` | skeleton sweep |
+| `nr-value-flash` | one-shot highlight when a number's element mounts (re-key the element to replay it) |
+| `nr-toast-in`, `nr-toast-progress` | toast entrance and timed dismissal |
+| `nr-dot-halo` | live-status halo |
+| `nr-error-shake` | one-shot failed-write shake |
+| `font-display` | Space Grotesk; `font-mono` now resolves to JetBrains Mono |
+
+`PageHeader` already has `nr-page-enter` and `PageBody` has `nr-stagger`; do not add them again at a
+call site. Every animation is disabled by the existing `prefers-reduced-motion` block.
+
+The new labels ("Search pages", "Endpoint", "Copy", period names) are literals because the locale
+catalogue lives in `services/dashboard-actix/static/i18n`, outside this crate's write scope. They
+should become `t!("…")` keys when that tree is open; the fallback contract (`t!` renders the key)
+means nothing breaks in the meantime.
+
+### Shell / locale
+`is_rtl(tag)` and `command_catalogue(locale)` are pure helpers in `shell.rs`. The root shell div sets
+`dir`, uses logical padding/inset utilities, includes a skip link, and returns focus to the nav toggle
+when the mobile drawer closes. Nav groups are collapsible in the expanded rail; the active group is
+always re-opened on navigation.
+
+## Phase 2 registry primitives
+
+All of these are **controlled**: state lives in the caller's signal, and changes are reported through
+a callback. None creates a fallback signal, fetches data, or injects JavaScript. They are available
+from `crate::ui` (the `src/ui.rs` re-exports); import them there rather than from a module path in a
+route.
+
+| Primitive | Props you will use | Token contract |
+|---|---|---|
+| `Avatar` | `label`, `image?`, `size?`, `class?` | `bg-muted`, `text-muted-foreground`, `border-border`; sizes `size-6/8/10` |
+| `Breadcrumb`, `Crumb` | `items: Vec<Crumb>`, `label?`, `class?` | `text-muted-foreground`, `text-foreground`, `text-brand` on hover; chevron is `rtl:rotate-180` |
+| `ButtonGroup`, `ButtonGroupSeparator` | `orientation?`, `label?`, `class?` | `border-border` via `Separator`; squared touching corners; children stay ordinary `Button`s |
+| `InputGroup`, `InputGroupAddon`, `InputGroupText`, `InputGroupInput` | wrapper `label?`, addon `align?`; input is a controlled subset of `Input` | one `border-input` edge, `bg-transparent`, `focus-within:ring-ring/40`, `text-muted-foreground` addons |
+| `Typography`: `Heading`, `Text`, `InlineCode` | `level?` (`H1..H4`), `tone?` (`Default/Muted/Subtle`), `class?` | `font-display` headings, `text-foreground`/`text-muted-foreground`, `font-mono` code, `bg-muted` |
+| `ScrollArea` | `label?`, `max_height?`, `class?` | `overflow-auto`, `rounded-md`, `focus-visible:ring-ring/50`; global themed scrollbars |
+| `Accordion`, `AccordionItem` | item: `id`, `title`, `open: Signal<bool>`, `on_open_change: Callback<bool>`, `children?` | `divide-border`, `hover:text-brand`, `rotate-180` chevron, `nr-panel-enter` content |
+| `Collapsible`, `CollapsibleTrigger`, `CollapsibleContent` | trigger `open`, `on_toggle: Callback<()>`; content `open` | `hover:bg-accent`, `grid-rows-[0fr]→[1fr]` with `duration-[240ms]`, `border-border` wrapper is caller-supplied |
+| `AlertDialog` | `open`, `on_open_change`, `title`, `description?`, `confirm_label`, `cancel_label`, `on_confirm`, `destructive?`, `class?` | `bg-card`, `border-border`, `shadow-popover`, `bg-destructive/10` vs `bg-info/10`, native `<dialog>` |
+| `Sheet` | `open`, `on_open_change`, `side?` (`Start/End/Top/Bottom`), `title`, `children` | `bg-card`, `shadow-popover`, `nr-sheet-*` entrances; RTL swaps start/end |
+| `Pagination` | `page`, `page_count`, `on_change`, `label?`, `class?` | `bg-primary` active page, `text-muted-foreground` inactive, `font-mono tabular-nums` |
+| `Progress` | `value: Signal<f64>`, `max?`, `label?`, `class?` | `bg-muted` track, `bg-brand` fill, `duration-[240ms]`; `role="progressbar"` with real aria values |
+| `RadioGroup`, `RadioOption` | `options`, `value`, `on_change`, `name`, `label?`, `class?` | native radios with `accent-brand`, `hover:bg-accent`, `focus-within:ring-ring/50` |
+| `Slider` | `value`, `on_change`, `min?`, `max?`, `step?`, `label?`, `class?` | `bg-muted` track, `accent-brand`, `focus-visible:ring-ring/50`; native range semantics |
+| `Toggle` | `pressed`, `on_change`, `label?`, `aria_label?`, `icon?`, `class?` | pressed `border-brand/50 bg-brand/15 text-brand`, else `border-border bg-background` |
+
+**Usage pattern** (all state stays at the call site):
+
+```rust
+let (open, set_open) = signal(false);
+view! {
+    <AccordionItem
+        id="settings-advanced"
+        title=t!("settings.advanced")
+        open=open
+        on_open_change=Callback::new(move |next| set_open.set(next))
+    >
+        <p>"..."</p>
+    </AccordionItem>
+}
+```
+
+`AlertDialog` and `Sheet` render native `<dialog>` elements: Escape and `on:close` call
+`on_open_change(false)`. `AlertDialog` deliberately has **no** backdrop-click close; `Sheet` does.
+`AccordionItem` mounts its children only while open; `CollapsibleContent` keeps them mounted and
+animates grid rows. Do not put an SSE subscription in a permanently mounted collapse panel.
+
+**Motion utilities:** Tailwind 4 does not emit utilities from the `--duration-*` theme namespace, so
+Rust call sites use arbitrary values (`duration-[120ms]`,
+`ease-[cubic-bezier(0.22,1,0.36,1)]`). The CSS variables `--nr-duration-*` remain the single source
+for the custom `nr-*` keyframe classes in `input.css`.
+
+## Phase 3 screen depth
+
+- **Health** (`routes/health.rs`, `/dashboard/health`): a real page, not the wildcard fallback in
+  `status.rs`. It reads `/api/health`, `/api/status`, `/api/version`, `/api/state` and
+  `/api/auth/status` — all endpoints the dashboard already uses. A tile is green only when the payload
+  carries `ok: true`; a missing verdict is "unknown", never a guessed success. It is linked from the
+  Overview quick actions rather than the sidebar, because adding a `nav.*` key would require editing
+  the locale catalogue outside this crate's scope.
+- **Request details** (`routes/request_details.rs`, `/dashboard/usage/request-details`): the full table
+  behind the compact Usage panel. Provider/model/status filters and page size map to parameters the
+  existing `/api/usage/request-details` endpoint accepts; pagination uses the Phase 2 `Pagination`
+  primitive. The Usage panel links here with "View all".
+- **Providers**: connection rows now carry a real status badge from `test_status`/`is_active` and a
+  short error tag (`AUTH`, `429`, `5XX`, `NET`, `RUNTIME`) derived from `last_error`. The test button
+  already called `POST /api/providers/{id}/test`; it is unchanged.
+- **Overview**: the endpoint card shows both the base URL and chat endpoint from the browser origin with
+  copy feedback; the routing diagram uses only `/api/state` and `/api/models`; Model tools search the
+  catalogue and bulk-enable via `DELETE /api/models/disabled?providerAlias=…` once per disabled
+  provider — the same call the Models page makes.
+- **Logs**: level buttons filter the SSE lines locally, "Follow tail" controls autoscroll, and Copy
+  reports clipboard success/failure through the toast host. Filtered lines are hidden, never rewritten.
+- **Settings**: the router switches sit in two controlled `AccordionItem`s. The save request still sends
+  the same four fields in one payload.
+- **Chat**: the temperature control uses `Slider` and streaming uses `Toggle`; both are controlled by
+  the existing signals.
+
+No new API calls were added for these screens. If a capability needs an endpoint that does not exist,
+the UI leaves a labelled affordance rather than showing invented state.
+
 ## Visual conventions
 
 - Page heading: `PageHeader`. Section grouping: `Card` with `CardHeader`/`CardContent`.

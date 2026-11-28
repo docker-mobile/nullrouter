@@ -12,8 +12,8 @@ use crate::routes::write_reporting;
 use crate::t;
 use crate::ui::{
     Alert, AlertDescription, AlertVariant, Button, ButtonSize, ButtonVariant, Card, CardContent,
-    CardHeader, CardTitle, Checkbox, ErrorNote, Field, Icon, IconName, Input, PageBody, PageHeader,
-    Spinner, Textarea,
+    CardHeader, CardTitle, ErrorNote, Field, Icon, IconName, Input, PageBody, PageHeader, Slider,
+    Spinner, Textarea, Toggle,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -410,6 +410,12 @@ async fn dispatch_chat_turn(
     }
 }
 
+/// Temperature is stored as text because it is posted as form data. The slider reads it as a number
+/// with a bounded fallback; a malformed value never becomes `NaN` in the UI or the request.
+pub fn temperature_value(raw: &str) -> f64 {
+    raw.parse::<f64>().unwrap_or(0.0).clamp(0.0, 2.0)
+}
+
 /// The system prompt, temperature and streaming switch.
 ///
 /// Collapsed by default and toggled from the header: these are set once for a session of testing, and
@@ -442,27 +448,24 @@ fn ParametersPanel(
                     <div class="space-y-3">
                         <Field label=t!("chat.temperature")>
                             <div class="flex items-center gap-3">
-                                <input
-                                    type="range"
-                                    min="0"
-                                    max="2"
-                                    step="0.1"
-                                    class="h-1.5 w-full cursor-pointer appearance-none rounded-full \
-                                           bg-muted accent-primary"
-                                    prop:value=move || temperature.get()
-                                    on:input=move |event| {
-                                        set_temperature.set(event_target_value(&event));
-                                    }
+                                <Slider
+                                    value=Signal::derive(move || temperature_value(&temperature.get()))
+                                    on_change=Callback::new(move |value: f64| {
+                                        set_temperature.set(format!("{value:.1}"));
+                                    })
+                                    min=0.0
+                                    max=2.0
+                                    step=0.1
                                 />
                                 <span class="w-10 shrink-0 text-right font-mono text-xs tabular-nums">
                                     {move || temperature.get()}
                                 </span>
                             </div>
                         </Field>
-                        <Checkbox
-                            checked=Signal::derive(move || stream_enabled.get())
-                            on_change=Callback::new(move |next| set_stream_enabled.set(next))
+                        <Toggle
+                            pressed=stream_enabled
                             label=t!("chat.stream")
+                            on_change=Callback::new(move |next: bool| set_stream_enabled.set(next))
                         />
                     </div>
                 </div>
@@ -790,6 +793,14 @@ fn copy_to_clipboard(_text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temperature_is_bounded_and_never_nan() {
+        assert!((temperature_value("0.7") - 0.7).abs() < f64::EPSILON);
+        assert_eq!(temperature_value("9"), 2.0);
+        assert_eq!(temperature_value("-3"), 0.0);
+        assert_eq!(temperature_value("not a number"), 0.0);
+    }
 
     #[test]
     fn parse_chat_response_handles_sse_stream() {

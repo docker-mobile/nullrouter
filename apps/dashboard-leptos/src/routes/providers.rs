@@ -41,6 +41,43 @@ const CATEGORY_ORDER: &[&str] = &["apikey", "oauth", "freeTier", "free", "webCoo
 /// The one provider the store accepts without an API key.
 const KEYLESS_PROVIDER: &str = "ollama-local";
 
+/// A short tag for the last failure, derived from text the server already returned.
+pub fn error_tag(last_error: Option<&str>) -> Option<&'static str> {
+    let text = last_error?.to_lowercase();
+    if text.contains("unauthorized")
+        || text.contains("invalid api key")
+        || text.contains("expired")
+        || text.contains("token refresh")
+    {
+        Some("AUTH")
+    } else if text.contains("429") || text.contains("rate limit") {
+        Some("429")
+    } else if text.contains("503") || text.contains("5xx") || text.contains("unavailable") {
+        Some("5XX")
+    } else if text.contains("network") || text.contains("timeout") || text.contains("dns") {
+        Some("NET")
+    } else if text.contains("runtime") || text.contains("not installed") {
+        Some("RUNTIME")
+    } else {
+        None
+    }
+}
+
+/// The connection's visible state. `test_status` is a server verdict, never a guess from a dot.
+pub fn connection_status(row: &ProviderRow) -> (BadgeVariant, &'static str) {
+    if !row.is_active {
+        return (BadgeVariant::Secondary, "Disabled");
+    }
+    match row.test_status.as_deref() {
+        Some("success") | Some("active") => (BadgeVariant::Success, "Connected"),
+        Some("error") | Some("expired") | Some("unavailable") => {
+            (BadgeVariant::Destructive, "Failing")
+        }
+        Some(other) if !other.trim().is_empty() => (BadgeVariant::Warning, "Degraded"),
+        _ => (BadgeVariant::Outline, "Untested"),
+    }
+}
+
 #[component]
 pub fn Providers() -> impl IntoView {
     let (list, set_list) = signal(Hydrate::<ProvidersList>::Loading);
@@ -130,7 +167,7 @@ fn Catalogue(connections: Vec<ProviderRow>, query: ReadSignal<String>) -> impl I
                                         <Badge variant=BadgeVariant::Secondary>{total}</Badge>
                                     </CardHeader>
                                     <CardContent>
-                                        <ul class="grid gap-x-3 gap-y-0.5 sm:grid-cols-2 2xl:grid-cols-3">
+                                        <ul class="grid gap-x-3 gap-y-0.5 sm:grid-cols-2 xl:grid-cols-3">
                                             {tiles
                                                 .into_iter()
                                                 .map(|tile| view! { <ProviderTile tile=tile /> })
@@ -713,6 +750,8 @@ fn ConnectionRow(
     } else {
         t!("providers.enable")
     };
+    let (status_variant, status_label) = connection_status(&row);
+    let failure_tag = error_tag(row.last_error.as_deref());
 
     let toggle = move || {
         if save.get().is_saving() {
@@ -771,6 +810,10 @@ fn ConnectionRow(
                 } else {
                     BadgeVariant::Secondary
                 }>{if active { t!("state.enabled") } else { t!("state.disabled") }}</Badge>
+                <Badge variant=status_variant class="ms-1">{status_label}</Badge>
+                {failure_tag.map(|tag| {
+                    view! { <Badge variant=BadgeVariant::Destructive class="ms-1">{tag}</Badge> }
+                })}
                 <TestOutcome test=test result=result />
                 {move || {
                     save.get()
@@ -856,5 +899,56 @@ fn TestOutcome(test: ReadSignal<Save>, result: ReadSignal<Option<ProbeOutcome>>)
                 .message()
                 .map(|message| view! { <ErrorNote message=message class="mt-1 text-xs" /> })
         }}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BadgeVariant, ProviderRow, connection_status, error_tag};
+
+    fn row(active: bool, status: Option<&str>) -> ProviderRow {
+        ProviderRow {
+            id: "openai".to_owned(),
+            provider: "openai".to_owned(),
+            name: "OpenAI".to_owned(),
+            auth_type: "apikey".to_owned(),
+            is_active: active,
+            test_status: status.map(str::to_owned),
+            last_error: None,
+        }
+    }
+
+    #[test]
+    fn error_tags_come_from_the_servers_own_words() {
+        assert_eq!(
+            error_tag(Some("Unauthorized: invalid api key")),
+            Some("AUTH")
+        );
+        assert_eq!(error_tag(Some("429 rate limited")), Some("429"));
+        assert_eq!(error_tag(Some("upstream unavailable")), Some("5XX"));
+        assert_eq!(error_tag(Some("network timeout")), Some("NET"));
+        assert_eq!(error_tag(Some("runtime not installed")), Some("RUNTIME"));
+        assert_eq!(error_tag(None), None);
+        assert_eq!(error_tag(Some("something new")), None);
+    }
+
+    #[test]
+    fn status_uses_the_server_verdict_and_respects_disabled() {
+        assert_eq!(
+            connection_status(&row(true, Some("success"))),
+            (BadgeVariant::Success, "Connected")
+        );
+        assert_eq!(
+            connection_status(&row(true, Some("error"))),
+            (BadgeVariant::Destructive, "Failing")
+        );
+        assert_eq!(
+            connection_status(&row(false, Some("success"))),
+            (BadgeVariant::Secondary, "Disabled")
+        );
+        assert_eq!(
+            connection_status(&row(true, None)),
+            (BadgeVariant::Outline, "Untested")
+        );
     }
 }

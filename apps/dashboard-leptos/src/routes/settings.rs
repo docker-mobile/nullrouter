@@ -10,6 +10,8 @@
 //! The appearance picker is not part of the settings payload: the theme is a cookie, not server state, and
 //! saving it alongside the router's switches implied a persistence it does not have.
 
+use std::collections::BTreeSet;
+
 use leptos::prelude::*;
 
 use crate::api::{Hydrate, Save, encode, load, post, put, submit};
@@ -17,10 +19,17 @@ use crate::routes::types::{SettingsPatch, SettingsView};
 use crate::t;
 use crate::theme::{Selection, use_theme};
 use crate::ui::{
-    Alert, AlertDescription, AlertTitle, AlertVariant, Button, ButtonSize, ButtonVariant, Card,
-    CardContent, CardDescription, CardHeader, CardTitle, Checkbox, ErrorNote, Field, Icon,
-    IconName, Input, PageBody, PageHeader, Panel, Separator, Switch,
+    Accordion, AccordionItem, Alert, AlertDescription, AlertTitle, AlertVariant, Button,
+    ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader, CardTitle, Checkbox,
+    ErrorNote, Field, Icon, IconName, Input, PageBody, PageHeader, Panel, Separator, Switch,
 };
+
+/// Toggle one accordion section without disturbing the others.
+pub fn toggle_section(sections: &mut BTreeSet<&'static str>, key: &'static str) {
+    if !sections.remove(key) {
+        sections.insert(key);
+    }
+}
 
 #[component]
 pub fn Settings() -> impl IntoView {
@@ -127,6 +136,9 @@ fn SettingsForms(
     let (tunnel, set_tunnel) = signal(data.tunnel_dashboard_access);
     let (proxy, set_proxy) = signal(data.outbound_proxy_enabled);
     let (pxpipe, set_pxpipe) = signal(data.pxpipe_enabled);
+    // Local view state only: the writes below still send the same four fields in one request.
+    let (open, set_open) = signal(BTreeSet::from(["access", "network"]));
+    let toggle = move |key: &'static str| set_open.update(|sections| toggle_section(sections, key));
 
     let save_router = move || {
         // Only the toggles this panel owns. The SSO fields on the same endpoint are left out entirely,
@@ -157,34 +169,53 @@ fn SettingsForms(
                         <CardDescription>{t!("settings.router_hint")}</CardDescription>
                     </div>
                 </CardHeader>
-                <CardContent class="space-y-1">
-                    <SwitchRow
-                        label=t!("settings.require_api_key")
-                        description=t!("settings.require_api_key_hint")
-                        checked=require_api_key
-                        set=set_require_api_key
-                    />
-                    <Separator />
-                    <SwitchRow
-                        label=t!("settings.tunnel_dashboard")
-                        description=t!("settings.tunnel_dashboard_hint")
-                        checked=tunnel
-                        set=set_tunnel
-                    />
-                    <Separator />
-                    <SwitchRow
-                        label=t!("settings.outbound_proxy")
-                        description=t!("settings.outbound_proxy_hint")
-                        checked=proxy
-                        set=set_proxy
-                    />
-                    <Separator />
-                    <SwitchRow
-                        label=t!("settings.pxpipe")
-                        description=t!("settings.pxpipe_hint")
-                        checked=pxpipe
-                        set=set_pxpipe
-                    />
+                <CardContent>
+                    <Accordion>
+                        <AccordionItem
+                            id="settings-access"
+                            title=t!("settings.require_api_key")
+                            open=Signal::derive(move || open.get().contains("access"))
+                            on_open_change=Callback::new(move |_: bool| toggle("access"))
+                        >
+                            <div class="space-y-1">
+                                <SwitchRow
+                                    label=t!("settings.require_api_key")
+                                    description=t!("settings.require_api_key_hint")
+                                    checked=require_api_key
+                                    set=set_require_api_key
+                                />
+                                <Separator />
+                                <SwitchRow
+                                    label=t!("settings.tunnel_dashboard")
+                                    description=t!("settings.tunnel_dashboard_hint")
+                                    checked=tunnel
+                                    set=set_tunnel
+                                />
+                            </div>
+                        </AccordionItem>
+                        <AccordionItem
+                            id="settings-network"
+                            title=t!("settings.outbound_proxy")
+                            open=Signal::derive(move || open.get().contains("network"))
+                            on_open_change=Callback::new(move |_: bool| toggle("network"))
+                        >
+                            <div class="space-y-1">
+                                <SwitchRow
+                                    label=t!("settings.outbound_proxy")
+                                    description=t!("settings.outbound_proxy_hint")
+                                    checked=proxy
+                                    set=set_proxy
+                                />
+                                <Separator />
+                                <SwitchRow
+                                    label=t!("settings.pxpipe")
+                                    description=t!("settings.pxpipe_hint")
+                                    checked=pxpipe
+                                    set=set_pxpipe
+                                />
+                            </div>
+                        </AccordionItem>
+                    </Accordion>
                 </CardContent>
                 <div class="flex items-center justify-between gap-3 border-t border-border bg-muted/30 px-5 py-3">
                     <p class="text-xs text-muted-foreground">{t!("settings.save_hint")}</p>
@@ -449,7 +480,18 @@ fn MigrateCard() -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
-    use super::MigrateResponse;
+    use super::{BTreeSet, MigrateResponse, toggle_section};
+
+    #[test]
+    fn accordion_sections_toggle_independently() {
+        let mut open = BTreeSet::from(["access", "network"]);
+        toggle_section(&mut open, "access");
+        assert!(!open.contains("access"));
+        assert!(open.contains("network"));
+        toggle_section(&mut open, "access");
+        assert!(open.contains("access"));
+        assert_eq!(open.len(), 2);
+    }
 
     /// The exact body `POST /api/migrate/legacy` returns, captured from a running router.
     ///

@@ -394,9 +394,19 @@ where
         match send().await {
             Ok(body) => {
                 state.set(Save::Saved);
+                // The same hook drives every write that uses `submit`, so a save from a page whose
+                // action row is scrolled out of view still reports its outcome.
+                if let Some(toasts) = crate::ui::toast::global_toasts() {
+                    toasts.success("Changes saved.");
+                }
                 on_success(body);
             }
-            Err(error) => state.set(Save::Failed(error)),
+            Err(error) => {
+                if let Some(toasts) = crate::ui::toast::global_toasts() {
+                    toasts.error(error.message());
+                }
+                state.set(Save::Failed(error));
+            }
         }
     });
 }
@@ -444,10 +454,24 @@ where
         match send().await {
             Ok(response) if response.ok => {
                 state.set(Save::Saved);
+                if let Some(toasts) = crate::ui::toast::global_toasts() {
+                    toasts.success("Changes saved.");
+                }
                 on_success(response.body);
             }
-            Ok(response) => state.set(Save::Refused(refusal_message(&response))),
-            Err(error) => state.set(Save::Failed(error)),
+            Ok(response) => {
+                let reason = refusal_message(&response);
+                if let Some(toasts) = crate::ui::toast::global_toasts() {
+                    toasts.error(reason.clone());
+                }
+                state.set(Save::Refused(reason));
+            }
+            Err(error) => {
+                if let Some(toasts) = crate::ui::toast::global_toasts() {
+                    toasts.error(error.message());
+                }
+                state.set(Save::Failed(error));
+            }
         }
     });
 }

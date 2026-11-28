@@ -7,6 +7,9 @@
     <meta name="description" content="Self-hosted AI model router and gateway.">
     <meta name="color-scheme" content="light dark">
     <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <!-- Self-hosted faces; preloading the display face avoids a heading reflow on cold start. -->
+    <link rel="preload" href="/assets/fonts/space-grotesk-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="/assets/fonts/jetbrains-mono-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
 
     <!--
       Resolve the theme before the first paint.

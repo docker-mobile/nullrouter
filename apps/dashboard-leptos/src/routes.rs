@@ -12,14 +12,15 @@ use leptos::prelude::*;
 
 // Re-exported rather than reached for directly, so a route's imports stay about the page.
 pub use crate::ui::{
-    Alert, AlertDescription, AlertTitle, AlertVariant, Badge, BadgeVariant, Button, ButtonSize,
-    ButtonVariant, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle, Checkbox,
-    ConnectionDot, Dialog, DialogClose, DialogContent, DialogDescription, DialogDismiss,
-    DialogFooter, DialogHeader, DialogTitle, EmptyState, ErrorNote, Field, FieldDescription, Icon,
-    IconName, Input, Kbd, Menu, MenuItem, MenuSeparator, Mono, PageActions, PageBody, PageHeader,
-    Panel, PanelError, PanelSkeleton, RelativeTime, Select, Separator, Skeleton, Spinner,
-    StatusDot, StatusTone, Switch, Table, TableCell, TableEmpty, TableFrame, TableHead,
-    TableHeaderCell, TableRow, Tabs, Textarea, button_class,
+    Alert, AlertDescription, AlertDialog, AlertTitle, AlertVariant, Badge, BadgeVariant, BarChart,
+    Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardFooter, CardHeader,
+    CardTitle, ChartDatum, ChartTone, Checkbox, CommandItem, ConnectionDot, Dialog, DialogClose,
+    DialogContent, DialogDescription, DialogDismiss, DialogFooter, DialogHeader, DialogTitle,
+    EmptyState, ErrorNote, Field, FieldDescription, Icon, IconName, Input, Kbd, Menu, MenuItem,
+    MenuSeparator, Mono, PageActions, PageBody, PageHeader, Panel, PanelError, PanelSkeleton,
+    RelativeTime, Select, Separator, Skeleton, Spinner, StatusDot, StatusTone, Switch, Table,
+    TableCell, TableEmpty, TableFrame, TableHead, TableHeaderCell, TableRow, Tabs, Textarea,
+    button_class,
 };
 
 /// Send a write and await it, keeping the server's own explanation when it refuses.
@@ -83,6 +84,7 @@ pub mod combos;
 pub mod controls;
 pub mod free_tiers;
 pub mod headroom;
+pub mod health;
 pub mod keys;
 pub mod login;
 pub mod logs;
@@ -94,6 +96,7 @@ pub mod provider_nodes;
 pub mod providers;
 pub mod proxy_pools;
 pub mod pxpipe;
+pub mod request_details;
 pub mod settings;
 pub mod sso;
 pub mod status;
@@ -108,6 +111,7 @@ pub use cli_tools::CliTools;
 pub use combos::Combos;
 pub use free_tiers::FreeTiers;
 pub use headroom::Headroom;
+pub use health::Health;
 pub use keys::Keys;
 pub use login::Login;
 pub use logs::Logs;
@@ -118,6 +122,7 @@ pub use provider_nodes::ProviderNodes;
 pub use providers::Providers;
 pub use proxy_pools::ProxyPools;
 pub use pxpipe::Pxpipe;
+pub use request_details::RequestDetailsPage;
 pub use settings::Settings;
 pub use sso::Sso;
 pub use status::StatusPage;

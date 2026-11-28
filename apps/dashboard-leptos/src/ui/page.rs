@@ -31,7 +31,7 @@ pub fn PageHeader(
     children: Option<Children>,
 ) -> impl IntoView {
     view! {
-        <header class="flex flex-col gap-3 border-b border-border pb-5 sm:flex-row sm:items-end sm:justify-between">
+        <header class="nr-page-enter flex flex-col gap-3 border-b border-border pb-5 sm:flex-row sm:items-end sm:justify-between">
             <div class="min-w-0 space-y-1">
                 {eyebrow
                     .filter(|text| !text.trim().is_empty())
@@ -42,7 +42,7 @@ pub fn PageHeader(
                             </p>
                         }
                     })}
-                <h1 class="truncate text-xl font-semibold tracking-tight text-foreground">
+                <h1 class="nr-display truncate text-xl font-semibold tracking-tight text-foreground">
                     {title}
                 </h1>
                 {description
@@ -72,7 +72,7 @@ pub fn PageHeader(
 #[component]
 pub fn PageBody(#[prop(optional)] children: Option<Children>) -> impl IntoView {
     view! {
-        <div class="space-y-4 pt-5">
+        <div class="nr-stagger space-y-4 pt-5">
             {children.map(|children| children())}
         </div>
     }
@@ -108,7 +108,7 @@ where
         {move || match state.get() {
             Hydrate::Loading => view! { <PanelSkeleton /> }.into_any(),
             Hydrate::Ready(data) => {
-                view! { <div class="animate-in fade-in duration-200">{children(data)}</div> }
+                view! { <div class="nr-panel-enter">{children(data)}</div> }
                     .into_any()
             }
             Hydrate::Failed(error) => {
@@ -135,9 +135,9 @@ where
 pub fn PanelSkeleton() -> impl IntoView {
     view! {
         <div class="space-y-2.5" aria-busy="true" aria-live="polite">
-            <div class="h-4 w-1/3 rounded bg-muted animate-pulse" />
-            <div class="h-4 w-2/3 rounded bg-muted animate-pulse [animation-delay:75ms]" />
-            <div class="h-4 w-1/2 rounded bg-muted animate-pulse [animation-delay:150ms]" />
+            <div class="nr-shimmer h-4 w-1/3 rounded bg-muted" />
+            <div class="nr-shimmer h-4 w-2/3 rounded bg-muted" />
+            <div class="nr-shimmer h-4 w-1/2 rounded bg-muted" />
             <span class="sr-only">"Loading"</span>
         </div>
     }
@@ -158,8 +158,8 @@ pub fn PanelError(
 
     view! {
         <div
-            class="flex items-start gap-3 rounded-lg border border-destructive/25 \
-                   bg-destructive/[0.04] px-4 py-3 animate-in fade-in slide-in-from-top-1 duration-200"
+            class="nr-panel-enter nr-error-shake flex items-start gap-3 rounded-lg border border-destructive/25 \
+                   bg-destructive/[0.04] px-4 py-3"
             role="alert"
         >
             <Icon name=IconName::Alert class="mt-0.5 size-4 text-destructive" />
