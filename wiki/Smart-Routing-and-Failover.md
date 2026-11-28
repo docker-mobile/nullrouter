@@ -19,10 +19,33 @@ Instead of hardcoding a specific provider model in your editor, NullRouter lets 
 
 ### Customizing Combos in the Dashboard
 1. Go to **Dashboard** ➔ **Combos**.
-2. Click **Create New Combo**.
+2. Click **Create combo**.
 3. Specify the name (e.g. `my-team-combo`).
-4. Drag and drop providers to set the priority order.
+4. Enter the models as `provider/model` ids, comma-separated (or one per line).
 5. Save changes. Changes take effect immediately without restarting the gateway.
+
+### Per-Combo Strategy Override
+The dashboard's combo cards carry a **strategy override**: how that one combo picks among its own models, independent of the global default. The override lives on the settings projection and takes effect on the next request.
+
+### Combo Ordering Strategies
+NullRouter covers 12 of OmniRoute's 19 public strategies plus 9Router's `capacity` adapter, in zero-copy Rust (`services/runtime-actix/src/combo.rs`):
+
+| Strategy | Orders by |
+| :--- | :--- |
+| `fallback` (also `priority`, `fill-first`) | Configured model order; a retriable failure advances to the next |
+| `round-robin` | Rotating cursor per combo |
+| `fusion` | Every panel model in parallel; a judge writes one answer |
+| `weighted` | Configured weights |
+| `p2c` (also `least-used`) | Power-of-two-choice over in-flight assignments |
+| `cost-optimized` | Blended $/1M rate from the provider registry |
+| `quota-share` | Backoff/quota pressure from observed 429s |
+| `auto` | 16-factor scorer: health, quota, cost, latency p95, task fit |
+| `capacity` | Forces vision/pdf-capable models onto image/PDF requests |
+| `reset-aware` | Soonest quota relief among healthy connections (cooldown ladder) |
+| `reset-window` (also `weekly-reset`, `reset-window-order`) | Connections whose quota reset lands inside the request horizon |
+| `lkgp` | Sticks to the model the combo last led with while its signal stays healthy |
+
+The seven not yet ported — `random`, `strict-random`, `context-relay`, `context-optimized`, `cache-optimized`, `headroom`, `pipeline` — read as `fallback` today; the mapping is documented at `ComboStrategy::from_settings`.
 
 ---
 

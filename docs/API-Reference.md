@@ -122,7 +122,42 @@ Native Anthropic schema support for Claude Code and Anthropic SDKs.
 
 ---
 
-## 4. Operational & Management Endpoints
+## 4. API Key Management
+
+### `POST /api/keys`
+Issues a router API key. A key may carry scoped access: `allowedModels` (provider/model ids) and `allowedCombos` (combo names). An empty or absent list is unrestricted — existing scope-less keys keep working unchanged.
+```json
+{
+  "name": "codegen-agent",
+  "allowedModels": ["anthropic/claude-sonnet-4.5", "openai/gpt-5"],
+  "allowedCombos": ["fast-pair"]
+}
+```
+The secret is returned ONCE in the create response (`key` field) and never again; the list views return a mask.
+
+### `PUT /api/keys/{id}`
+Toggles `isActive` and/or replaces the scopes (`allowedModels`/`allowedCombos`). Sending a field replaces that allow-list; omitting both leaves today's behavior for the key.
+
+### Scope enforcement on the inference path
+While **Require API key** is enabled in Settings, every `/v1/*` call presents a key; a scoped key aiming at a model or combo outside its allow-list is denied before any provider contact:
+```http
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+
+{"error":"key_not_authorized_for_model","success":false}
+```
+`key_not_authorized_for_combo` names the combo variant. Matching is exact on the same resolved identities the routing path uses, so every spelling that routes to the same target behaves identically. A restricted key's request with no verifiable target is denied. An unrestricted key and every request while Require API key is off behave exactly as before scopes existed.
+
+---
+
+## 5. Provider Plugin Manifest
+
+### `GET /api/v1/provider-plugin-manifest`
+Serves the OmniRoute-compatible JSON provider plugin contract built from the compile-time registry: sidecar providers (Bifrost, CLIProxyAPI, sibling routers) read it and plug into this deployment without importing executor code, OAuth defaults, or process environment. Strong `ETag` (stable for the process lifetime; `If-None-Match` returns `304`), `Cache-Control: public, max-age=60`, and `X-OmniRoute-Provider-Manifest-Url` pointing at the endpoint. Only public registry metadata is emitted — OAuth secrets, credentials, and pool internals are excluded by construction.
+
+---
+
+## 6. Operational & Management Endpoints
 
 ### `GET /api/health`
 Returns the operational health of the Pingora gateway and Actix microservices:
