@@ -238,7 +238,7 @@ mod tests {
     fn does_not_strip_temperature_for_non_claude() {
         let mut body = json!({"model": "gpt-4o", "temperature": 0.7, "messages": []});
         strip_unsupported_params("openai", "gpt-4o", &mut body, 0);
-        assert_eq!(body["temperature"], json!(0.7));
+        assert_eq!(body.get("temperature"), Some(&json!(0.7)));
     }
 
     #[test]
@@ -265,23 +265,30 @@ mod tests {
             ]
         });
         strip_unsupported_params("cloudflare-ai", "llama-3", &mut body, 0);
-        assert_eq!(body["messages"][0]["content"], json!("hello world"));
+        assert_eq!(
+            body.pointer("/messages/0/content"),
+            Some(&json!("hello world"))
+        );
     }
 
     #[test]
     fn clamps_max_tokens_for_volcengine_kimi() {
-        let mut body = json!({"model": "kimi-k2", "max_tokens": 262144});
-        strip_unsupported_params("volcengine-ark", "kimi-k2", &mut body, 262144);
-        assert_eq!(body["max_tokens"], json!(32768), "should clamp to 32768");
+        let mut body = json!({"model": "kimi-k2", "max_tokens": 262_144});
+        strip_unsupported_params("volcengine-ark", "kimi-k2", &mut body, 262_144);
+        assert_eq!(
+            body.get("max_tokens"),
+            Some(&json!(32_768)),
+            "should clamp to 32_768"
+        );
     }
 
     #[test]
     fn clamps_max_tokens_for_volcengine_glm5() {
-        let mut body = json!({"model": "glm-5.2", "max_tokens": 200000});
-        strip_unsupported_params("volcengine-ark", "glm-5.2", &mut body, 128000);
+        let mut body = json!({"model": "glm-5.2", "max_tokens": 200_000});
+        strip_unsupported_params("volcengine-ark", "glm-5.2", &mut body, 128_000);
         assert_eq!(
-            body["max_tokens"],
-            json!(128000),
+            body.get("max_tokens"),
+            Some(&json!(128_000)),
             "should clamp to model ceiling"
         );
     }
@@ -289,10 +296,10 @@ mod tests {
     #[test]
     fn does_not_clamp_when_below_ceiling() {
         let mut body = json!({"model": "kimi-k2", "max_tokens": 8000});
-        strip_unsupported_params("volcengine-ark", "kimi-k2", &mut body, 262144);
+        strip_unsupported_params("volcengine-ark", "kimi-k2", &mut body, 262_144);
         assert_eq!(
-            body["max_tokens"],
-            json!(8000),
+            body.get("max_tokens"),
+            Some(&json!(8000)),
             "should not clamp when below"
         );
     }
@@ -301,7 +308,7 @@ mod tests {
     fn no_rules_for_unknown_provider() {
         let mut body = json!({"model": "test", "temperature": 0.5, "thinking": {}});
         strip_unsupported_params("unknown-provider", "test-model", &mut body, 0);
-        assert_eq!(body["temperature"], json!(0.5));
+        assert_eq!(body.get("temperature"), Some(&json!(0.5)));
         assert!(body.get("thinking").is_some());
     }
 }

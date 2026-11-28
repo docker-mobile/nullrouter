@@ -341,7 +341,8 @@ const fn native_format(target: Format) -> ThinkingFormat {
         | Format::Ollama
         | Format::CommandCode
         | Format::GrokWeb
-        | Format::PerplexityWeb => ThinkingFormat::OpenAi,
+        | Format::PerplexityWeb
+        | Format::MlAi => ThinkingFormat::OpenAi,
     }
 }
 

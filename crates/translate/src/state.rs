@@ -165,6 +165,12 @@ pub struct StreamState {
     /// The build that answered, reported as `system_fingerprint`.
     pub grok_fingerprint: Option<String>,
 
+    // ── mlai -> OpenAI ──
+    /// `created` fixed on the first event so one reply shares it.
+    pub mlai_created: Option<u64>,
+    /// Text already sent. The desktop route's terminal `done` event repeats the whole answer.
+    pub mlai_emitted: String,
+
     // ── perplexity-web -> OpenAI ──
     /// `created` fixed on the first event.
     pub pplx_created: Option<u64>,
@@ -242,6 +248,8 @@ impl StreamState {
             grok_emitted: String::new(),
             grok_saw_model_response: false,
             grok_fingerprint: None,
+            mlai_created: None,
+            mlai_emitted: String::new(),
             pplx_created: None,
             pplx_seen: 0,
             pplx_answer: String::new(),

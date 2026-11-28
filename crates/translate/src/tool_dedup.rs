@@ -69,8 +69,8 @@ pub fn dedupe_tools(tools: &[Value]) -> (Vec<Value>, Vec<String>) {
         .map(|s| (*s).to_owned())
         .collect::<Vec<_>>()
         .windows(2)
-        .filter(|w| w[0] != w[1])
-        .map(|w| w[0].clone())
+        .filter(|w| w.first() != w.get(1))
+        .filter_map(|w| w.first().cloned())
         .chain(to_strip.last().map(std::string::ToString::to_string))
         .collect();
 

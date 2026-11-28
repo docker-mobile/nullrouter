@@ -265,14 +265,21 @@ mod tests {
             ..Capabilities::DEFAULT
         };
         strip_unsupported_modalities(&mut body, Format::OpenAi, &caps);
-        let content = body["messages"][0]["content"].as_array().unwrap();
-        assert_eq!(content.len(), 2);
-        assert_eq!(content[1]["type"], "text");
+        assert_eq!(
+            body.pointer("/messages/0/content")
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(
+            body.pointer("/messages/0/content/1/type")
+                .and_then(Value::as_str),
+            Some("text")
+        );
         assert!(
-            content[1]["text"]
-                .as_str()
-                .unwrap()
-                .contains("image omitted")
+            body.pointer("/messages/0/content/1/text")
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.contains("image omitted"))
         );
     }
 
@@ -291,9 +298,17 @@ mod tests {
             ..Capabilities::DEFAULT
         };
         strip_unsupported_modalities(&mut body, Format::OpenAi, &caps);
-        let content = body["messages"][0]["content"].as_array().unwrap();
-        assert_eq!(content.len(), 2);
-        assert_eq!(content[1]["type"], "image_url");
+        assert_eq!(
+            body.pointer("/messages/0/content")
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(
+            body.pointer("/messages/0/content/1/type")
+                .and_then(Value::as_str),
+            Some("image_url")
+        );
     }
 
     #[test]
