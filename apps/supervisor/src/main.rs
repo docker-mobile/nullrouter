@@ -89,6 +89,18 @@ const SERVICES: &[ServiceSpec] = &[
     },
 ];
 
+/// Look up a derived port by service name. The map is built from the fixed
+/// set of keys above, so a missing entry is surfaced as an error rather than
+/// panicking on an unchecked index.
+fn lookup_port(ports: &HashMap<&str, u16>, name: &str) -> std::io::Result<u16> {
+    ports.get(name).copied().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("no port configured for {name}"),
+        )
+    })
+}
+
 fn main() -> std::io::Result<()> {
     let cli = Cli::parse();
 
@@ -171,7 +183,7 @@ fn main() -> std::io::Result<()> {
             break;
         }
 
-        let port = ports[spec.name];
+        let port = lookup_port(&ports, spec.name)?;
         let bin_path = bin_dir.join(spec.binary);
 
         eprintln!("==> Starting {} on 127.0.0.1:{port}", spec.name);
@@ -190,9 +202,15 @@ fn main() -> std::io::Result<()> {
         // Gateway upstream env vars for the api service
         if spec.name == "api" {
             cmd.env("NULLROUTER_STATE_HOST", "127.0.0.1")
-                .env("NULLROUTER_STATE_PORT", ports["state"].to_string())
+                .env(
+                    "NULLROUTER_STATE_PORT",
+                    lookup_port(&ports, "state")?.to_string(),
+                )
                 .env("NULLROUTER_RUNTIME_HOST", "127.0.0.1")
-                .env("NULLROUTER_RUNTIME_PORT", ports["runtime"].to_string());
+                .env(
+                    "NULLROUTER_RUNTIME_PORT",
+                    lookup_port(&ports, "runtime")?.to_string(),
+                );
         }
 
         match cmd.spawn() {
@@ -215,7 +233,7 @@ fn main() -> std::io::Result<()> {
     // Start gateway last (it needs all upstreams)
     if !shutdown.load(Ordering::SeqCst) {
         eprintln!("==> Starting gateway on 127.0.0.1:{base}");
-        let gateway_port = ports["gateway"];
+        let gateway_port = lookup_port(&ports, "gateway")?;
         let mut cmd = Command::new(&gateway_bin);
         cmd.env(
             "NULLROUTER_GATEWAY_LISTEN",
@@ -223,31 +241,31 @@ fn main() -> std::io::Result<()> {
         )
         .env(
             "NULLROUTER_API_UPSTREAM",
-            format!("127.0.0.1:{}", ports["api"]),
+            format!("127.0.0.1:{}", lookup_port(&ports, "api")?),
         )
         .env(
             "NULLROUTER_DASHBOARD_UPSTREAM",
-            format!("127.0.0.1:{}", ports["dashboard-host"]),
+            format!("127.0.0.1:{}", lookup_port(&ports, "dashboard-host")?),
         )
         .env(
             "NULLROUTER_CATALOG_UPSTREAM",
-            format!("127.0.0.1:{}", ports["catalog"]),
+            format!("127.0.0.1:{}", lookup_port(&ports, "catalog")?),
         )
         .env(
             "NULLROUTER_RUNTIME_UPSTREAM",
-            format!("127.0.0.1:{}", ports["runtime"]),
+            format!("127.0.0.1:{}", lookup_port(&ports, "runtime")?),
         )
         .env(
             "NULLROUTER_EVENTS_UPSTREAM",
-            format!("127.0.0.1:{}", ports["events"]),
+            format!("127.0.0.1:{}", lookup_port(&ports, "events")?),
         )
         .env(
             "NULLROUTER_STATE_UPSTREAM",
-            format!("127.0.0.1:{}", ports["state"]),
+            format!("127.0.0.1:{}", lookup_port(&ports, "state")?),
         )
         .env(
             "NULLROUTER_AUTH_UPSTREAM",
-            format!("127.0.0.1:{}", ports["auth"]),
+            format!("127.0.0.1:{}", lookup_port(&ports, "auth")?),
         )
         .env("RUST_LOG", if cli.verbose { "info" } else { "warn" })
         .stdout(Stdio::inherit())
