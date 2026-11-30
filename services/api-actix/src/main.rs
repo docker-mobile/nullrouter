@@ -6,6 +6,14 @@ use nullrouter_api::{
 const DEFAULT_HOST: &str = "127.0.0.1";
 const DEFAULT_PORT: u16 = 20129;
 
+/// Largest request body accepted by the API service.
+///
+/// Actix's default `web::Bytes` limit is only 2 MiB, which rejects ordinary
+/// chat requests carrying a long conversation with a bare 413 ("payload reached
+/// size limit"). The public proxy allows 100 MiB, so keep this comfortably above
+/// real prompt sizes but below the proxy ceiling.
+const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024 * 1024;
+
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
     nullrouter_logship::install("nullrouter-api");
@@ -30,6 +38,7 @@ async fn main() -> std::io::Result<()> {
         let shutdown = shutdown.clone();
         HttpServer::new(move || {
             App::new()
+                .app_data(web::PayloadConfig::new(MAX_REQUEST_BODY_BYTES))
                 .app_data(web::Data::new(app_config.clone()))
                 // Without this the usage endpoints would fail at runtime, since
                 // they extract `web::Data<StateClient>`.
