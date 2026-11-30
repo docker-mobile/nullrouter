@@ -65,6 +65,22 @@ impl ProxyHttp for GatewayProxy {
         GatewayContext::default()
     }
 
+    async fn response_filter(
+        &self,
+        _session: &mut Session,
+        upstream_response: &mut pingora_http::ResponseHeader,
+        _ctx: &mut Self::CTX,
+    ) -> PingoraResult<()>
+    where
+        Self::CTX: Send + Sync,
+    {
+        // Pingora stamps its own error and purge responses with `Server: Pingora`, and upstream
+        // headers pass through untouched: either way the header fingerprints the stack. Stripping
+        // it here covers both, for every response the edge sends.
+        upstream_response.remove_header("Server");
+        Ok(())
+    }
+
     async fn request_filter(
         &self,
         session: &mut Session,
