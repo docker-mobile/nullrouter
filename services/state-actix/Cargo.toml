@@ -24,6 +24,8 @@ getrandom = "0.3"
 # process boundary, so this is the one crate that needs it.
 bcrypt = "0.17"
 nullrouter-contracts.workspace = true
+# Pricing lookups for the per-request cost estimate the spend windows read.
+nullrouter-providers.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chacha20poly1305.workspace = true

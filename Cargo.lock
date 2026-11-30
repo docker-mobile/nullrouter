@@ -2854,6 +2854,7 @@ dependencies = [
  "libc",
  "nullrouter-contracts",
  "nullrouter-logship",
+ "nullrouter-providers",
  "rusqlite",
  "serde",
  "serde_json",

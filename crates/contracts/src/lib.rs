@@ -8,7 +8,9 @@ pub use auth::INTERNAL_CONSOLE_LOGS_PATH;
 pub use auth::{
     ApiKeyGateRequest, ApiKeyGateResponse, AuthorizeRequest, AuthorizeResponse,
     INTERNAL_API_KEY_GATE_PATH, INTERNAL_API_KEY_VALIDATE_PATH, INTERNAL_AUTHORIZE_PATH,
-    SecretString, ValidateApiKeyRequest, ValidateApiKeyResponse,
+    KEY_QUOTA_EXCEEDED, KEY_QUOTA_MONTHLY_USD, KEY_QUOTA_REQUESTS_PER_MINUTE,
+    KEY_QUOTA_TOKENS_PER_MINUTE, QuotaWindowUsage, SecretString, ValidateApiKeyRequest,
+    ValidateApiKeyResponse,
 };
 pub use errors::{
     ErrorBody, ErrorEnvelope, ResponsesFailedEvent, ResponsesFailedResponse, invalid_request_error,

@@ -50,6 +50,59 @@ fn key_scope_denial(code: &'static str) -> HttpResponse {
     )
 }
 
+/// The quota denial a permitted key's request commits, if any.
+///
+/// A key over any of its caps — tokens/minute, requests/minute, or
+/// calendar-month spend — is rejected with 429 from the same gate response the
+/// scope check reads, so enforcement adds no state round trip. Usage counts
+/// completed requests recorded in state, so the request that lands on the cap
+/// itself is served and the next one is rejected: the window is never exceeded
+/// by more than one in-flight request.
+fn key_quota_denial(gate: &nullrouter_contracts::ApiKeyGateResponse) -> Option<HttpResponse> {
+    let usage = gate.quota_usage?;
+    if gate
+        .quota_tpm
+        .is_some_and(|limit| usage.minute_tokens >= limit)
+    {
+        return Some(quota_denial(
+            nullrouter_contracts::KEY_QUOTA_TOKENS_PER_MINUTE,
+            usage.minute_reset_ms,
+        ));
+    }
+    if gate
+        .quota_rpm
+        .is_some_and(|limit| usage.minute_requests >= limit)
+    {
+        return Some(quota_denial(
+            nullrouter_contracts::KEY_QUOTA_REQUESTS_PER_MINUTE,
+            usage.minute_reset_ms,
+        ));
+    }
+    if gate
+        .quota_monthly_usd
+        .is_some_and(|limit| usage.month_usd >= limit)
+    {
+        return Some(quota_denial(
+            nullrouter_contracts::KEY_QUOTA_MONTHLY_USD,
+            usage.month_reset_ms,
+        ));
+    }
+    None
+}
+
+/// The typed 429 envelope for a quota violation: which quota and when it resets.
+fn quota_denial(quota: &'static str, reset_at_ms: u64) -> HttpResponse {
+    responses::json(
+        StatusCode::TOO_MANY_REQUESTS,
+        &json!({
+            "success": false,
+            "error": nullrouter_contracts::KEY_QUOTA_EXCEEDED,
+            "quota": quota,
+            "resetAtMs": reset_at_ms,
+        }),
+    )
+}
+
 /// Frames buffered between the provider read and the client write.
 ///
 /// Bounded so a slow client throttles the upstream read instead of letting
@@ -435,7 +488,8 @@ impl Runtime {
         self.rate_limited(context, target, retry_at_ms, last_error, last_error_code)
     }
 
-    /// Enforce `requireApiKey` and each key's scoped access when state has them enabled.
+    /// Enforce `requireApiKey`, each key's scoped access, and each key's quotas
+    /// when state has them enabled.
     ///
     /// The gateway's own managed-key flag is static configuration; upstream
     /// reads this from persisted settings, so it is enforced here too — the last
@@ -444,8 +498,10 @@ impl Runtime {
     ///
     /// `requested_target` is the model string exactly as the client sent it, when the
     /// endpoint knows one. A key carrying non-empty allow-lists may call only those
-    /// models and combos (see [`Self::key_scope_violation`]); an unrestricted key and
-    /// every request on a gate without a key behave exactly as before.
+    /// models and combos (see [`Self::key_scope_violation`]); a key carrying quota
+    /// caps is rejected once its windows are at or past them (see
+    /// [`key_quota_denial`]); an unrestricted key and every request on a gate
+    /// without a key behave exactly as before.
     ///
     /// Returns an error response when the request must be rejected.
     pub(crate) async fn enforce_api_key(
@@ -472,10 +528,12 @@ impl Runtime {
             ));
         }
         if gate.valid && gate.active {
-            return self
-                .key_scope_violation(&gate, requested_target)
-                .await
-                .map(key_scope_denial);
+            if let Some(violation) = self.key_scope_violation(&gate, requested_target).await {
+                return Some(key_scope_denial(violation));
+            }
+            // The scope verdict owns a restricted key's model choice; the quota
+            // windows only gate the requests a scoped key is allowed to make.
+            return key_quota_denial(&gate);
         }
         Some(responses::json(
             StatusCode::UNAUTHORIZED,
@@ -2237,6 +2295,130 @@ mod coalesce_tests {
         assert_eq!(
             coalesce_frames(&mut batch).as_ref(),
             b"data: {\"text\":\"a\\n\\nb\"}\n\n"
+        );
+    }
+}
+
+#[cfg(test)]
+mod quota_tests {
+    use super::key_quota_denial;
+    use actix_web::http::StatusCode;
+    use nullrouter_contracts::{ApiKeyGateResponse, QuotaWindowUsage};
+
+    fn gate(
+        quota_tpm: Option<u64>,
+        quota_rpm: Option<u64>,
+        monthly: Option<f64>,
+        usage: Option<QuotaWindowUsage>,
+    ) -> ApiKeyGateResponse {
+        ApiKeyGateResponse {
+            require_api_key: true,
+            valid: true,
+            active: true,
+            key_id: Some("key_1".to_owned()),
+            allowed_models: Vec::new(),
+            allowed_combos: Vec::new(),
+            quota_tpm,
+            quota_rpm,
+            quota_monthly_usd: monthly,
+            quota_usage: usage,
+        }
+    }
+
+    fn usage(tokens: u64, requests: u64, month_usd: f64) -> QuotaWindowUsage {
+        QuotaWindowUsage {
+            minute_tokens: tokens,
+            minute_requests: requests,
+            minute_reset_ms: 1_760_000_060_000,
+            month_usd,
+            month_reset_ms: 1_762_291_200_000,
+        }
+    }
+
+    #[test]
+    fn a_key_over_its_tpm_limit_is_rejected_with_429_naming_the_quota() {
+        let gate = gate(Some(100_000), None, None, Some(usage(150_000, 3, 0.0)));
+
+        let denial = key_quota_denial(&gate);
+
+        let response = denial.expect("over the tpm cap");
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[actix_web::test]
+    async fn the_tpm_denial_names_the_quota_and_when_it_resets() {
+        let gate = gate(Some(100_000), None, None, Some(usage(150_000, 3, 0.0)));
+        let response = key_quota_denial(&gate).expect("over the tpm cap");
+        let bytes = actix_web::body::to_bytes(response.into_body())
+            .await
+            .expect("the denial body");
+        let body: serde_json::Value =
+            serde_json::from_slice(&bytes).expect("the denial envelope is JSON");
+
+        assert_eq!(
+            body.get("error"),
+            Some(&serde_json::json!("key_quota_exceeded"))
+        );
+        assert_eq!(
+            body.get("quota"),
+            Some(&serde_json::json!("tokensPerMinute"))
+        );
+        assert_eq!(
+            body.get("resetAtMs"),
+            Some(&serde_json::json!(1_760_000_060_000_u64))
+        );
+        assert_eq!(body.get("success"), Some(&serde_json::json!(false)));
+    }
+
+    #[test]
+    fn a_key_under_its_limits_passes() {
+        let gate = gate(
+            Some(100_000),
+            Some(60),
+            Some(25.0),
+            Some(usage(40_000, 12, 3.5)),
+        );
+
+        assert!(key_quota_denial(&gate).is_none());
+    }
+
+    #[test]
+    fn a_legacy_gate_without_quota_fields_passes_unchanged() {
+        // A gate response from a pre-quota state service, or a key without caps:
+        // no usage, no caps, no denial.
+        let gate = gate(None, None, None, None);
+
+        assert!(key_quota_denial(&gate).is_none());
+    }
+
+    #[actix_web::test]
+    async fn an_over_rpm_key_is_rejected_naming_requests_per_minute() {
+        let gate = gate(None, Some(10), None, Some(usage(1_000, 10, 0.0)));
+        let response = key_quota_denial(&gate).expect("at the rpm cap");
+        let bytes = actix_web::body::to_bytes(response.into_body())
+            .await
+            .expect("the denial body");
+        let body: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
+
+        assert_eq!(
+            body.get("quota"),
+            Some(&serde_json::json!("requestsPerMinute"))
+        );
+    }
+
+    #[actix_web::test]
+    async fn an_over_spend_key_is_rejected_naming_the_monthly_cap() {
+        let gate = gate(None, None, Some(25.0), Some(usage(1_000, 1, 30.0)));
+        let response = key_quota_denial(&gate).expect("over the monthly cap");
+        let bytes = actix_web::body::to_bytes(response.into_body())
+            .await
+            .expect("the denial body");
+        let body: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
+
+        assert_eq!(body.get("quota"), Some(&serde_json::json!("monthlyUsd")));
+        assert_eq!(
+            body.get("resetAtMs"),
+            Some(&serde_json::json!(1_762_291_200_000_u64))
         );
     }
 }

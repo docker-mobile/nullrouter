@@ -7,12 +7,22 @@
 
 use std::collections::BTreeMap;
 
+use nullrouter_contracts::QuotaWindowUsage;
+use nullrouter_providers::model_pricing;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::internal::usage_query::{civil_from_days, days_from_civil};
 
 /// Cap on retained request records, so the state file cannot grow without
 /// bound. Aggregate totals are kept separately and are never trimmed.
 pub(crate) const MAX_REQUEST_LOG: usize = 1000;
+
+/// One sliding-window minute, in milliseconds.
+pub(crate) const MINUTE_MS: u64 = 60 * 1000;
+
+/// One calendar day, in milliseconds.
+const DAY_MS: u64 = 24 * 60 * MINUTE_MS;
 
 /// One completed (or failed) request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,6 +54,11 @@ pub(crate) struct UsageRecord {
     /// Total wall-clock duration in milliseconds.
     #[serde(default)]
     pub latency_ms: u64,
+    /// Estimated cost of the request in USD, from the registry's pricing
+    /// table; absent when the model is unpriced (local or free), i.e. it has
+    /// no bill the spend windows could count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -94,6 +109,16 @@ pub(crate) struct UsageLog {
     /// Monotonic counter backing record ids.
     #[serde(default)]
     pub sequence: u64,
+    /// Per-key calendar-month spend accumulated at record time, keyed by
+    /// month (`YYYY-MM`), in USD.
+    ///
+    /// The record ring is capped at [`MAX_REQUEST_LOG`], so a month's spend
+    /// cannot be recomputed from it once the month outgrows the ring. This
+    /// counter survives trimming and restarts, which is what makes a monthly
+    /// spend cap enforceable; months older than the newest record are pruned,
+    /// so the map stays bounded.
+    #[serde(default)]
+    pub monthly_spend_by_key: BTreeMap<String, BTreeMap<String, f64>>,
 }
 
 impl UsageLog {
@@ -101,6 +126,8 @@ impl UsageLog {
     pub(crate) fn record(&mut self, input: UsageInput, now_ms: u64) -> UsageRecord {
         self.sequence = self.sequence.saturating_add(1);
         let total_tokens = input.prompt_tokens.saturating_add(input.completion_tokens);
+        // Estimated before the struct literal: the literal moves `input.model`.
+        let cost_usd = estimate_cost_usd(&input.model, total_tokens);
 
         let record = UsageRecord {
             id: format!("req_{}", self.sequence),
@@ -117,6 +144,7 @@ impl UsageLog {
             cached_tokens: input.cached_tokens,
             total_tokens,
             latency_ms: input.latency_ms,
+            cost_usd,
             error: input.error,
         };
 
@@ -136,7 +164,67 @@ impl UsageLog {
             let excess = self.records.len() - MAX_REQUEST_LOG;
             self.records.drain(..excess);
         }
+        self.accumulate_month_spend(&record, now_ms);
         record
+    }
+
+    /// Add one record's cost to its key's month window, pruning months older
+    /// than the record's own.
+    ///
+    /// Records are stamped with the current time, so the record's month is the
+    /// live one: anything older in the map is dead weight and dropped. `YYYY-MM`
+    /// is zero-padded, so lexicographic order is chronological order.
+    fn accumulate_month_spend(&mut self, record: &UsageRecord, now_ms: u64) {
+        let Some(cost) = record.cost_usd else {
+            return;
+        };
+        let Some(key) = record.api_key_id.as_deref() else {
+            return;
+        };
+        let month = month_key(now_ms);
+        let months = self.monthly_spend_by_key.entry(key.to_owned()).or_default();
+        months.retain(|recorded, _| recorded.as_str() >= month.as_str());
+        *months.entry(month).or_insert(0.0) += cost;
+    }
+
+    /// The quota windows for one key, from the same snapshot the gate verdict
+    /// reads.
+    ///
+    /// The minute windows sum the retained ring: a window spanning more requests
+    /// than [`MAX_REQUEST_LOG`] reads low, but a per-key minute rate that large
+    /// is past every cap the feature is for. The month window reads the
+    /// accumulated counter, which survives ring trims and restarts.
+    pub(crate) fn window_usage(&self, api_key_id: &str, now_ms: u64) -> QuotaWindowUsage {
+        let window_start = now_ms.saturating_sub(MINUTE_MS);
+        let mut minute_tokens = 0_u64;
+        let mut minute_requests = 0_u64;
+        let mut oldest_in_window: Option<u64> = None;
+        for record in &self.records {
+            if record.api_key_id.as_deref() != Some(api_key_id) || record.timestamp <= window_start
+            {
+                continue;
+            }
+            minute_tokens = minute_tokens.saturating_add(record.total_tokens);
+            minute_requests = minute_requests.saturating_add(1);
+            oldest_in_window = Some(
+                oldest_in_window.map_or(record.timestamp, |oldest| oldest.min(record.timestamp)),
+            );
+        }
+        let month = month_key(now_ms);
+        let month_usd = self
+            .monthly_spend_by_key
+            .get(api_key_id)
+            .and_then(|months| months.get(&month))
+            .copied()
+            .unwrap_or(0.0);
+
+        QuotaWindowUsage {
+            minute_tokens,
+            minute_requests,
+            minute_reset_ms: oldest_in_window.map_or(now_ms, |oldest| oldest + MINUTE_MS),
+            month_usd,
+            month_reset_ms: next_month_start_ms(now_ms),
+        }
     }
 
     /// Records newer than `since_ms`, newest first.
@@ -191,7 +279,6 @@ impl UsageLog {
 
     /// Per-minute request counts over the last 10 minutes, oldest first.
     fn last_ten_minutes(&self, now_ms: u64) -> Vec<Value> {
-        const MINUTE_MS: u64 = 60 * 1000;
         let window_start = now_ms.saturating_sub(10 * MINUTE_MS);
         let mut buckets = vec![(0_u64, 0_u64); 10];
 
@@ -267,10 +354,51 @@ fn buckets_to_value(buckets: &BTreeMap<&str, Buckets>) -> Value {
     )
 }
 
+/// Blended-rate estimate of one request's cost, from the registry's pricing
+/// table.
+///
+/// `None` when the model is unpriced (local or free): the spend windows count
+/// only what pricing can bill. The blended rate is the same 70/30 input/output
+/// blend the cost-aware ordering pass uses, so the estimate is comparable, not
+/// an invoice.
+fn estimate_cost_usd(model: &str, total_tokens: u64) -> Option<f64> {
+    let pricing = model_pricing(model)?;
+    // The ring holds at most 1000 rows per key-window read, and no single
+    // request approaches u32::MAX tokens; saturating keeps a corrupt row from
+    // wrapping the estimate negative-ward.
+    let tokens = f64::from(u32::try_from(total_tokens).unwrap_or(u32::MAX));
+    Some(pricing.blended_per_1m() * tokens / 1_000_000.0)
+}
+
+/// The current calendar month as `YYYY-MM` (UTC), from epoch millis.
+fn month_key(now_ms: u64) -> String {
+    let (year, month) = civil_from_days(i64::try_from(now_ms / DAY_MS).unwrap_or(i64::MAX));
+    format!("{year:04}-{month:02}")
+}
+
+/// The first millisecond of the calendar month after `now_ms`'s, in UTC.
+fn next_month_start_ms(now_ms: u64) -> u64 {
+    let days = i64::try_from(now_ms / DAY_MS).unwrap_or(i64::MAX);
+    let (year, month) = civil_from_days(days);
+    let (next_year, next_month) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    u64::try_from(days_from_civil(next_year, next_month, 1))
+        .unwrap_or(u64::MAX)
+        .saturating_mul(DAY_MS)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{MAX_REQUEST_LOG, UsageInput, UsageLog};
+    use super::{MAX_REQUEST_LOG, MINUTE_MS, UsageInput, UsageLog, month_key, next_month_start_ms};
+    use crate::internal::usage_query::days_from_civil;
+    use nullrouter_providers::capabilities::ModelPricing;
+    use nullrouter_providers::model_pricing;
     use serde_json::json;
+
+    const PRICED_MODEL: &str = "claude-3-opus-20240229";
 
     fn input(provider: &str, model: &str, prompt: u64, completion: u64) -> UsageInput {
         UsageInput {
@@ -280,6 +408,12 @@ mod tests {
             completion_tokens: completion,
             ..UsageInput::default()
         }
+    }
+
+    fn day_ms(year: i64, month: u32, day: u32) -> u64 {
+        u64::try_from(days_from_civil(year, month, day))
+            .unwrap_or(0)
+            .saturating_mul(24 * 60 * MINUTE_MS)
     }
 
     #[test]
@@ -392,5 +526,160 @@ mod tests {
             .filter_map(|entry| entry.get("requests").and_then(serde_json::Value::as_u64))
             .sum();
         assert_eq!(counted, 1, "only the in-window record is bucketed");
+    }
+
+    #[test]
+    fn priced_models_carry_an_estimated_cost() {
+        let mut log = UsageLog::default();
+        let record = log.record(input("anthropic", PRICED_MODEL, 600_000, 400_000), 1000);
+
+        let pricing = model_pricing(PRICED_MODEL);
+        let blended = pricing.map_or(0.0, ModelPricing::blended_per_1m);
+        let expected = blended * 1_000_000.0 / 1_000_000.0;
+        assert_eq!(record.cost_usd, Some(expected));
+        assert_eq!(record.cost_usd, Some(blended));
+    }
+
+    #[test]
+    fn unpriced_models_carry_no_cost() {
+        let mut log = UsageLog::default();
+        let record = log.record(input("local", "llama-local", 10, 5), 1000);
+
+        assert!(model_pricing("llama-local").is_none());
+        assert_eq!(record.cost_usd, None);
+    }
+
+    #[test]
+    fn month_spend_accumulates_per_key() {
+        let now = day_ms(2026, 11, 15) + 12 * 60 * MINUTE_MS;
+        let mut log = UsageLog::default();
+        let mut keyed = input("openai", PRICED_MODEL, 1_000_000, 0);
+        keyed.api_key_id = Some("key_1".to_owned());
+        log.record(keyed, now);
+        let mut other_key = input("openai", PRICED_MODEL, 500_000, 0);
+        other_key.api_key_id = Some("key_2".to_owned());
+        log.record(other_key, now);
+        // An unkeyed row lands on no key's window.
+        log.record(input("openai", PRICED_MODEL, 999_999, 0), now);
+
+        let blended = model_pricing(PRICED_MODEL).map_or(0.0, ModelPricing::blended_per_1m);
+        let months = log.monthly_spend_by_key.get("key_1");
+        assert_eq!(
+            months.map(|months| months.get("2026-11").copied()),
+            Some(Some(blended))
+        );
+        assert_eq!(
+            log.monthly_spend_by_key
+                .get("key_2")
+                .map(|months| months.get("2026-11").copied()),
+            Some(Some(blended * 0.5))
+        );
+        // Every key holds exactly one month: the live one.
+        assert!(
+            log.monthly_spend_by_key
+                .values()
+                .all(|months| months.len() == 1)
+        );
+    }
+
+    #[test]
+    fn month_spend_prunes_months_older_than_the_newest_record() {
+        let october = day_ms(2026, 10, 15);
+        let november = day_ms(2026, 11, 15);
+        let mut log = UsageLog::default();
+        let mut keyed = input("openai", PRICED_MODEL, 1_000_000, 0);
+        keyed.api_key_id = Some("key_1".to_owned());
+        log.record(keyed.clone(), october);
+        log.record(keyed, november);
+
+        let months = log.monthly_spend_by_key.get("key_1");
+        assert_eq!(months.map(std::collections::BTreeMap::len), Some(1));
+        assert_eq!(
+            months.map(|months| months.contains_key("2026-10")),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn window_usage_sums_one_key_s_minute_windows() {
+        // Well past the window-start clamp, so "outside the window" is
+        // unambiguous. The model is unpriced, so the month window reads zero
+        // and the minute assertions stay the only live ones.
+        let now = 60 * 60 * 1000;
+        let mut log = UsageLog::default();
+        let mut in_window = input("openai", "llama-local", 100, 50);
+        in_window.api_key_id = Some("key_1".to_owned());
+        log.record(in_window, now - 30_000);
+        let mut second = input("openai", "llama-local", 10, 0);
+        second.api_key_id = Some("key_1".to_owned());
+        log.record(second, now - 10_000);
+        // Other key, same window: not counted for key_1.
+        let mut other = input("openai", "llama-local", 500, 0);
+        other.api_key_id = Some("key_2".to_owned());
+        log.record(other, now - 20_000);
+        // Same key, outside the window (at the reset boundary itself).
+        let mut stale = input("openai", "llama-local", 500, 0);
+        stale.api_key_id = Some("key_1".to_owned());
+        log.record(stale, now - MINUTE_MS);
+
+        let usage = log.window_usage("key_1", now);
+        assert_eq!(usage.minute_tokens, 160);
+        assert_eq!(usage.minute_requests, 2);
+        // The oldest in-window record plus one minute.
+        assert_eq!(usage.minute_reset_ms, now - 30_000 + MINUTE_MS);
+        assert_eq!(
+            usage.month_usd, 0.0,
+            "the model is unpriced, so no spend accrues"
+        );
+
+        let other = log.window_usage("key_2", now);
+        assert_eq!(other.minute_tokens, 500);
+        assert_eq!(other.minute_requests, 1);
+    }
+
+    #[test]
+    fn window_usage_reads_empty_windows_as_reset_now() {
+        let now = 60 * 60 * 1000;
+        let log = UsageLog::default();
+
+        let usage = log.window_usage("key_1", now);
+        assert_eq!(usage.minute_tokens, 0);
+        assert_eq!(usage.minute_requests, 0);
+        assert_eq!(usage.minute_reset_ms, now);
+        assert_eq!(usage.month_usd, 0.0);
+        assert_eq!(usage.month_reset_ms, next_month_start_ms(now));
+    }
+
+    #[test]
+    fn window_usage_reports_month_spend_from_the_counter() {
+        let now = day_ms(2026, 11, 15);
+        let mut log = UsageLog::default();
+        let mut keyed = input("openai", PRICED_MODEL, 1_000_000, 0);
+        keyed.api_key_id = Some("key_1".to_owned());
+        log.record(keyed, now);
+
+        let blended = model_pricing(PRICED_MODEL).map_or(0.0, ModelPricing::blended_per_1m);
+        assert_eq!(log.window_usage("key_1", now).month_usd, blended);
+        assert_eq!(log.window_usage("key_9", now).month_usd, 0.0);
+    }
+
+    #[test]
+    fn month_keys_and_resets_are_calendar_exact() {
+        assert_eq!(month_key(0), "1970-01");
+        assert_eq!(
+            month_key(day_ms(2026, 11, 30) + 23 * 60 * MINUTE_MS),
+            "2026-11"
+        );
+
+        // A mid-November timestamp resets to the first millisecond of December.
+        let mid_november = day_ms(2026, 11, 15);
+        assert_eq!(next_month_start_ms(mid_november), day_ms(2026, 12, 1));
+        // December rolls the year.
+        assert_eq!(
+            next_month_start_ms(day_ms(2026, 12, 15)),
+            day_ms(2027, 1, 1)
+        );
+        // A leap year: February has 29 days.
+        assert_eq!(next_month_start_ms(day_ms(2028, 2, 15)), day_ms(2028, 3, 1));
     }
 }

@@ -645,8 +645,9 @@ fn parse_time(time: &str) -> Option<(u32, u32, u32, u32)> {
 /// Days between 1970-01-01 and `year-month-day`, proleptic Gregorian.
 ///
 /// Howard Hinnant's `days_from_civil`, which is exact for every year in range
-/// and needs no date library.
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+/// and needs no date library. Crate-visible because the usage substrate's
+/// month windows ([`crate::usage`]) use the same calendar math.
+pub(crate) fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let month = i64::from(month);
     let day = i64::from(day);
     let year = if month <= 2 { year - 1 } else { year };
@@ -655,6 +656,24 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let day_of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     era * 146_097 + day_of_era - 719_468
+}
+
+/// The `year`/`month` a day-count since the epoch falls in, proleptic
+/// Gregorian — the inverse of [`days_from_civil`].
+pub(crate) fn civil_from_days(days: i64) -> (i64, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let mp = (5 * day_of_year + 2) / 153;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (
+        if month <= 2 { year + 1 } else { year },
+        u32::try_from(month).unwrap_or(1),
+    )
 }
 
 #[cfg(test)]

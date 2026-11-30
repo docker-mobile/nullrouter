@@ -1,6 +1,8 @@
 use nullrouter_contracts::ValidateApiKeyResponse;
 
-use super::model::{ApiKeyRecord, CreatedApiKey, PublicApiKey, digest_secret, generate_secret};
+use super::model::{
+    ApiKeyRecord, CreatedApiKey, KeyQuotaCaps, PublicApiKey, digest_secret, generate_secret,
+};
 use crate::{
     StoreError,
     store::{StateStore, next_id, timestamp},
@@ -30,6 +32,7 @@ impl StateStore {
         name: String,
         allowed_models: Vec<String>,
         allowed_combos: Vec<String>,
+        caps: KeyQuotaCaps,
     ) -> Result<CreatedApiKey, StoreError> {
         let secret = generate_secret()?;
         self.write_snapshot(|snapshot| {
@@ -40,6 +43,7 @@ impl StateStore {
                 &secret,
                 allowed_models,
                 allowed_combos,
+                caps,
             );
             let created = record.created(secret);
             snapshot.api_keys.push(record);
@@ -53,6 +57,7 @@ impl StateStore {
         is_active: Option<bool>,
         allowed_models: Option<Vec<String>>,
         allowed_combos: Option<Vec<String>>,
+        caps: KeyQuotaCaps,
     ) -> Result<Option<PublicApiKey>, StoreError> {
         self.write_snapshot(|snapshot| {
             let key = snapshot.api_keys.iter_mut().find(|key| key.id == id)?;
@@ -64,6 +69,15 @@ impl StateStore {
             }
             if let Some(scopes) = allowed_combos {
                 key.allowed_combos = scopes;
+            }
+            if let Some(tpm) = caps.tpm {
+                key.quota_tpm = Some(tpm);
+            }
+            if let Some(rpm) = caps.rpm {
+                key.quota_rpm = Some(rpm);
+            }
+            if let Some(monthly_usd) = caps.monthly_usd {
+                key.quota_monthly_usd = Some(monthly_usd);
             }
             Some(key.public())
         })

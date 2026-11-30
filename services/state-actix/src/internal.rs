@@ -5,7 +5,7 @@
 //! public gateway port. `nullrouter-gateway` rejects `/internal/*` from outside;
 //! `internal_paths_are_not_publicly_routable` in the gateway tests pins that.
 
-mod usage_query;
+pub(crate) mod usage_query;
 
 use std::collections::BTreeMap;
 
