@@ -29,3 +29,18 @@ If deploying NullRouter on a central office server or remote VPS:
   ```bash
   export NULLROUTER_AUTH_TOKEN="my-secure-cluster-key-98273"
   ```
+
+### Tuning knobs
+
+Every timeout and threshold is env-tunable; unset values fall back to these documented defaults:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `AUTH_COOKIE_SECURE` | on in production | the session cookie is sent over HTTPS only |
+| `NULLROUTER_AUTH_SESSION_TTL_SECONDS` | `86400` (24h) | session lifetime |
+| `NULLROUTER_AUTH_LOCKOUT_THRESHOLD` | `5` | failed attempts before lockout |
+| `NULLROUTER_AUTH_LOCKOUT_WINDOW_SECONDS` | `900` | the failed-attempt counting window |
+| `NULLROUTER_AUTH_LOCKOUT_DURATION_SECONDS` | `900` | how long a lock lasts |
+| `NULLROUTER_AUTH_LOCKOUT_CAPACITY` | `4096` | bounded per-address counter map |
+| `NULLROUTER_AUTH_STATE_TIMEOUT_SECONDS` | `2` | state-service round-trip budget |
+| `NULLROUTER_AUTH_OIDC_TIMEOUT_SECONDS` | `10` | OIDC round-trip budget |

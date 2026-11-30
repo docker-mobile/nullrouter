@@ -41,6 +41,15 @@ In traditional proxy implementations, every inbound request goes through heavy m
 - **Microsecond Routing**: Dispatch decision latency is under **42 microseconds**, compared to 15–45 milliseconds in Node.js routers.
 - **Hardware-Accelerated Token Bucket**: Rate limiting uses hardware `f64::mul_add` operations with zero lock contention across Pingora worker threads.
 
+### Tuning knobs
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `NULLROUTER_GATEWAY_THREADS` | `1` | Pingora worker threads (measured: threads cost ~0.2 ms/request at realistic latency; the knob exists for the inverse case) |
+| `NULLROUTER_GATEWAY_GRACE_SECONDS` | `5` | graceful-shutdown drain before teardown |
+| `NULLROUTER_API_RATE_LIMIT` | unset = no limit | control-plane requests per second (the inference path is never throttled) |
+| `NULLROUTER_API_RATE_BURST` | one second's worth of the limit | bucket burst, so a click firing several requests is never refused |
+
 ---
 
 ## 🏎️ Zero-Copy SSE Pipeline (`crates/translate/src/sse.rs`)
