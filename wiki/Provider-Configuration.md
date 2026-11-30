@@ -69,6 +69,15 @@ Alternatively, edit `./nullrouter-state.json` directly.
 - **LM Studio**:
   - Point the connection URL to `http://localhost:1234/v1`.
 
+### 8. DeepAI Code (Desktop Adapter)
+
+- **Category**: Subscription — free chat models are unmetered, paid ones spend Theos per request.
+- **Endpoint**: `https://api.deepai.org/deepai_code/chat/completions`, OpenAI-compatible (SSE, tools, images).
+- **Credential**: the desktop app's `Api-Key`, not `Authorization`. Sign the DeepAI Code app in once, then read `apiKey` from `~/.deepai-code/userdata/secrets/deepai-account.bin`; the account must be email-verified and paid.
+- **Identity headers**: `X-DeepAI-Code-Theos: 8` (billing lane), a per-process `X-DeepAI-Code-Instance`, and `X-DeepAI-Code-Machine` (sha256 of the host machine id). NullRouter derives the last two; a missing or wrong lane is `426 lane_version_unsupported`.
+- **Free models**: `dac/glm-5.3-flash`, `dac/deepseek-v4.1-flash`, `dac/mimo-2.6-flash`, `dac/qwen-3.8-flash`, `dac/minimax-m3.1-flash`, `dac/muse-ember`, `dac/solar-mini-4`, `dac/gpt-6-luna`, `dac/claude-haiku-5-5`, `dac/mimo-2.6-pro`, `dac/glyph-cluster`, `dac/deepai-cyber`.
+- **Paid models**: 2–50 Theos per request, from `dac/minimax-m3` up to `dac/gpt-6-astra`. `dac/gpt-6-astra` is served by the Responses API and is not listed yet.
+
 ---
 
 ## 🔄 Multi-Account Pooling & Key Rotation
