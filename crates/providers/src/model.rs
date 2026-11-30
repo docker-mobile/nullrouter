@@ -6,6 +6,37 @@ use std::collections::BTreeMap;
 
 use crate::registry;
 
+/// Strip a trailing `:free` or `-free` marker from a model id.
+///
+/// Clients commonly append `:free` (OpenRouter-style) or `-free` to a model id to
+/// mark an unmetered model in a picker. It is a display convention, not part of
+/// the upstream model id: the upstream service rejects `model:free` as an unknown
+/// model. Stripping keeps every downstream consumer -- routing, capabilities,
+/// upstream body, rate accounting -- on the real id.
+///
+/// This is the unconditional form. Prefer [`resolve_free_suffix`] when a
+/// provider key is available so that real registered free-suffixed model IDs
+/// (e.g. kilo-gateway nemotron `:free` variants) are preserved.
+pub fn strip_free_suffix(model_id: &str) -> &str {
+    model_id
+        .strip_suffix(":free")
+        .or_else(|| model_id.strip_suffix("-free"))
+        .unwrap_or(model_id)
+}
+
+/// Resolve a model id that may carry a `:free` or `-free` display suffix.
+///
+/// Returns the exact `model_id` when it is registered under `models_key`;
+/// otherwise strips a trailing `:free`/`-free` and returns the base. This
+/// preserves real registered free-suffixed IDs while normalizing the picker
+/// convention.
+fn resolve_free_suffix<'a>(models_key: &str, model_id: &'a str) -> &'a str {
+    if registry::find_model(models_key, model_id).is_some() {
+        return model_id;
+    }
+    strip_free_suffix(model_id)
+}
+
 /// Outcome of parsing a client-supplied model string.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedModel {
@@ -40,9 +71,11 @@ pub fn parse_model(model_str: &str) -> ParsedModel {
 
     if let Some(slash) = model_str.find('/') {
         let (provider_or_alias, rest) = model_str.split_at(slash);
-        let model = rest.get(1..).unwrap_or_default();
+        let provider = registry::resolve_provider_id(provider_or_alias);
+        let key = registry::entry(provider).map_or(provider, registry::RegistryEntry::models_key);
+        let model = resolve_free_suffix(key, rest.get(1..).unwrap_or_default());
         return ParsedModel {
-            provider: Some(registry::resolve_provider_id(provider_or_alias).to_owned()),
+            provider: Some(provider.to_owned()),
             model: model.to_owned(),
             is_alias: false,
             provider_alias: Some(provider_or_alias.to_owned()),
@@ -51,7 +84,7 @@ pub fn parse_model(model_str: &str) -> ParsedModel {
 
     ParsedModel {
         provider: None,
-        model: model_str.to_owned(),
+        model: strip_free_suffix(model_str).to_owned(),
         is_alias: true,
         provider_alias: None,
     }
@@ -168,7 +201,8 @@ pub fn split_thinking_suffix(model_id: &str) -> (&str, &str) {
 /// suffix (upstream `getModelUpstreamId`).
 pub fn upstream_model_id(provider_id: &str, model_id: &str) -> String {
     let key = registry::entry(provider_id).map_or(provider_id, registry::RegistryEntry::models_key);
-    let (base, suffix) = split_thinking_suffix(model_id);
+    let (raw, suffix) = split_thinking_suffix(model_id);
+    let base = resolve_free_suffix(key, raw);
     let resolved = registry::find_model(key, base).map_or(base, registry::Model::upstream_id);
     format!("{resolved}{suffix}")
 }
@@ -176,15 +210,18 @@ pub fn upstream_model_id(provider_id: &str, model_id: &str) -> String {
 /// Per-model wire-format override, if the registry declares one.
 pub fn model_target_format(provider_id: &str, model_id: &str) -> Option<&'static str> {
     let key = registry::entry(provider_id).map_or(provider_id, registry::RegistryEntry::models_key);
-    let (base, _) = split_thinking_suffix(model_id);
-    registry::find_model(key, base)?.target_format.as_deref()
+    let (raw, _) = split_thinking_suffix(model_id);
+    registry::find_model(key, resolve_free_suffix(key, raw))?
+        .target_format
+        .as_deref()
 }
 
 /// Content types to strip before dispatch for this model.
 pub fn model_strip_list(provider_id: &str, model_id: &str) -> &'static [String] {
     let key = registry::entry(provider_id).map_or(provider_id, registry::RegistryEntry::models_key);
-    let (base, _) = split_thinking_suffix(model_id);
-    registry::find_model(key, base).map_or(&[], |model| model.strip.as_slice())
+    let (raw, _) = split_thinking_suffix(model_id);
+    registry::find_model(key, resolve_free_suffix(key, raw))
+        .map_or(&[], |model| model.strip.as_slice())
 }
 
 /// Derive a human-readable display name from a model id when the registry
@@ -274,5 +311,33 @@ mod name_tests {
     #[test]
     fn derives_unknown_fallback() {
         assert_eq!(derive_model_name("some-model"), "Some Model");
+    }
+
+    #[test]
+    fn free_suffix_is_stripped_wherever_a_model_is_parsed() {
+        use super::{parse_model, strip_free_suffix, upstream_model_id};
+
+        assert_eq!(strip_free_suffix("glm-5.3-flash:free"), "glm-5.3-flash");
+        assert_eq!(strip_free_suffix("glm-5.3-flash"), "glm-5.3-flash");
+
+        let parsed = parse_model("dac/glm-5.3-flash:free");
+        assert_eq!(parsed.model, "glm-5.3-flash");
+        let alias = parse_model("glm-5.3-flash:free");
+        assert_eq!(alias.model, "glm-5.3-flash");
+        assert_eq!(
+            upstream_model_id("deepai-code", "glm-5.3-flash:free"),
+            "glm-5.3-flash"
+        );
+    }
+
+    #[test]
+    fn registered_free_suffix_is_not_stripped() {
+        use super::{parse_model, upstream_model_id};
+
+        // kilo-gateway registers these ids with `:free` as part of the real model id.
+        let id = "nvidia/nemotron-3-super-120b-a12b:free";
+        let parsed = parse_model(&format!("kilo-gateway/{id}"));
+        assert_eq!(parsed.model, id);
+        assert_eq!(upstream_model_id("kilo-gateway", id), id);
     }
 }

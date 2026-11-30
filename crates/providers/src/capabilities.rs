@@ -347,11 +347,22 @@ pub fn for_model(provider: &str, model: &str) -> Capabilities {
         return TABLE.default;
     }
     let base_model = model.rsplit('/').next().unwrap_or(model);
+    // `:free` is a client-side picker suffix. Try the exact id first so real
+    // registered `:free` model ids are preserved; only then fall back to the
+    // base id for clients that append the marker to an ordinary model.
+    let free_base = base_model.strip_suffix(":free");
+    let free_full = model.strip_suffix(":free");
 
     let mut resolved = TABLE
         .by_provider_model
         .get(&format!("{provider}/{base_model}"))
         .or_else(|| TABLE.by_provider_model.get(&format!("{provider}/{model}")))
+        .or_else(|| {
+            free_base.and_then(|base| TABLE.by_provider_model.get(&format!("{provider}/{base}")))
+        })
+        .or_else(|| {
+            free_full.and_then(|full| TABLE.by_provider_model.get(&format!("{provider}/{full}")))
+        })
         .map_or_else(
             // No row for this provider. Fall back to the canonical model-name
             // value, as upstream's cascade does, so a dynamic compatible provider
@@ -360,6 +371,8 @@ pub fn for_model(provider: &str, model: &str) -> Capabilities {
                 CANONICAL_BY_MODEL
                     .get(base_model)
                     .or_else(|| CANONICAL_BY_MODEL.get(model))
+                    .or_else(|| free_base.and_then(|base| CANONICAL_BY_MODEL.get(base)))
+                    .or_else(|| free_full.and_then(|full| CANONICAL_BY_MODEL.get(full)))
                     .copied()
                     .unwrap_or(TABLE.default)
             },
@@ -460,13 +473,32 @@ pub fn for_model(provider: &str, model: &str) -> Capabilities {
     // Registry-stated limits win over the capability table.
     let key = crate::registry::entry(provider)
         .map_or(provider, crate::registry::RegistryEntry::models_key);
-    if let Some(entry) = crate::registry::find_model(key, base_model) {
+    let registry_model = crate::registry::find_model(key, base_model)
+        .or_else(|| {
+            base_model
+                .strip_suffix(":free")
+                .and_then(|base| crate::registry::find_model(key, base))
+        })
+        .or_else(|| {
+            model
+                .strip_suffix(":free")
+                .and_then(|full| crate::registry::find_model(key, full))
+        });
+    if let Some(entry) = registry_model {
         if let Some(max_output) = entry.max_output_tokens {
             resolved.max_output = max_output;
         }
         if let Some(context) = entry.context_length {
             resolved.context_window = context;
         }
+    }
+
+    // ML.ai's model gateway reports `vision: true` for the model behind every run it
+    // starts (`/api/laptop` start response). The dumped capability table predates the
+    // provider, and a hand-written `capabilities.json` row would be dropped by the next
+    // regeneration, so the modality is stated here instead.
+    if key == "mlai" {
+        resolved.vision = true;
     }
 
     resolved
@@ -777,6 +809,22 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn free_suffix_falls_back_to_base_model() {
+        let base = for_model("deepai-code", "glm-5.3-flash");
+        let suffixed = for_model("deepai-code", "glm-5.3-flash:free");
+        assert_eq!(base, suffixed, ":free must not degrade capabilities");
+    }
+
+    #[test]
+    fn registered_free_suffix_is_preserved() {
+        let base = for_model("kilo-gateway", "nvidia/nemotron-3-super-120b-a12b:free");
+        assert!(
+            base.max_output > 0,
+            "real :free id must keep its own limits"
+        );
+    }
 }
 
 /// Per-model pricing in $/1M tokens.
@@ -820,5 +868,12 @@ impl ModelPricing {
 /// the table (e.g. a newly released or local model).
 #[must_use]
 pub fn model_pricing(model: &str) -> Option<ModelPricing> {
-    PRICING_TABLE.get(model).copied()
+    PRICING_TABLE
+        .get(model)
+        .or_else(|| {
+            model
+                .strip_suffix(":free")
+                .and_then(|base| PRICING_TABLE.get(base))
+        })
+        .copied()
 }
