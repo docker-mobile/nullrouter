@@ -119,7 +119,7 @@ impl UserError {
             Self::UsernameInvalid => {
                 "A username must be 2-64 characters of letters, digits, dot, dash or underscore"
             }
-            Self::PasswordTooShort => "A password must be at least 12 characters",
+            Self::PasswordTooShort => "A password must be at least 8 characters",
             Self::RoleInvalid => "Role must be admin, operator or viewer",
             Self::NotFound => "User not found",
             Self::WouldOrphanAdmin => {
@@ -132,9 +132,10 @@ impl UserError {
 
 /// Shortest password accepted.
 ///
-/// Twelve rather than eight. This credential guards every provider key the router holds, and the
-/// sign-in path is reachable from wherever the dashboard is published.
-const MIN_PASSWORD_LEN: usize = 12;
+/// Eight rather than twelve: the deployment owner asked for 8 so short operator passwords can be
+/// provisioned. This credential still guards every provider key the router holds, so raise it again
+/// if the dashboard is published anywhere untrusted.
+const MIN_PASSWORD_LEN: usize = 8;
 
 /// Validate and normalise a username.
 pub(crate) fn normalise_username(raw: &str) -> Result<String, UserError> {
