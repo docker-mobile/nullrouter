@@ -223,6 +223,7 @@ impl Executor {
         Self {
             client: Client::builder()
                 .pool_idle_timeout(Duration::from_secs(90))
+                .connect_timeout(Duration::from_secs(10))
                 .build()
                 // A builder failure here means no TLS backend; the default
                 // client still works for plaintext and surfaces errors per call.
@@ -282,6 +283,7 @@ impl Executor {
         let Ok(client) = Client::builder()
             .proxy(proxy)
             .pool_idle_timeout(Duration::from_secs(90))
+            .connect_timeout(Duration::from_secs(10))
             .build()
         else {
             return self.client.clone();
