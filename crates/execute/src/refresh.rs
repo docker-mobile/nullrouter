@@ -33,6 +33,11 @@ pub const DEFAULT_REFRESH_LEAD_MS: u64 = 5 * 60 * 1000;
 /// How long a completed refresh is reused for (upstream `REFRESH_RESULT_TTL_MS`).
 const RESULT_TTL: Duration = Duration::from_secs(10);
 
+/// Cap on the in-flight lock map, so a long-lived process cannot accumulate one
+/// entry per token it has ever refreshed. Clearing only widens the next caller's
+/// duplicate-refresh window to the poisoned-map case.
+const INFLIGHT_CAP: usize = 4096;
+
 /// Providers whose refresh is not a `refresh_token` grant.
 ///
 /// Each needs a protocol this module does not implement, and sending them a
@@ -463,6 +468,7 @@ pub fn now_millis() -> u64 {
 #[derive(Debug, Clone, Default)]
 pub struct RefreshCache {
     entries: Arc<Mutex<BTreeMap<String, CacheEntry>>>,
+    inflight: Arc<Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
 /// One cached outcome and when it landed.
@@ -515,6 +521,28 @@ impl RefreshCache {
     fn key(provider: &str, refresh_token: &str) -> String {
         format!("{provider}:{refresh_token}")
     }
+
+    /// The single-flight lock for this exact token, creating it if needed.
+    ///
+    /// The first caller awaits `lock()` on the returned lock across its refresh;
+    /// every later caller on the same token awaits the same lock, then re-reads
+    /// `entries` instead of spending the refresh token in parallel. Callers hold
+    /// an `Arc` clone, so bounding the map never breaks an in-flight caller.
+    pub(crate) fn inflight(&self, provider: &str, refresh_token: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let key = Self::key(provider, refresh_token);
+        let Ok(mut map) = self.inflight.lock() else {
+            // A poisoned map must not deadlock the refresh: a fresh lock still
+            // serialises callers within this call.
+            return Arc::new(tokio::sync::Mutex::new(()));
+        };
+        if map.len() >= INFLIGHT_CAP {
+            map.clear();
+        }
+        Arc::clone(
+            map.entry(key)
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -526,6 +554,27 @@ mod tests {
     };
     use crate::credentials::Credentials;
     use serde_json::json;
+
+    #[test]
+    fn an_inflight_lock_is_per_token_and_exclusive() {
+        let cache = RefreshCache::new();
+        let lock = cache.inflight("oauth", "refresh-1");
+        let guard = lock.blocking_lock();
+        // A second caller on the same token cannot lock while the guard is held:
+        // it awaits the first instead of spending the refresh token in parallel.
+        assert!(lock.try_lock().is_err());
+        drop(guard);
+        assert!(lock.try_lock().is_ok());
+
+        // A different token gets its own lock and proceeds immediately.
+        assert!(cache.inflight("oauth", "refresh-2").try_lock().is_ok());
+
+        // The map is bounded: far more tokens than the cap exercise the clear
+        // path without growing it unboundedly.
+        for i in 0..6000 {
+            let _ = cache.inflight("oauth", &format!("refresh-{i}"));
+        }
+    }
 
     /// 2024-06-01T00:00:00Z.
     const NOW: u64 = 1_717_200_000_000;

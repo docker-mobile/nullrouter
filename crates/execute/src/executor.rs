@@ -367,6 +367,16 @@ impl Executor {
             return cached;
         }
 
+        // Single-flight: every later caller on this token awaits the lock, then
+        // re-reads the cache instead of spending the refresh token in parallel —
+        // the second exchange would return invalid_grant on a rotating provider
+        // and lock the connection out for the reauth cooldown.
+        let lock = cache.inflight(provider, token);
+        let _guard = lock.lock().await;
+        if let Some(cached) = cache.get(provider, token) {
+            return cached;
+        }
+
         let result = self.perform_refresh(provider, credentials, token).await;
         cache.put(provider, token, &result);
         result
