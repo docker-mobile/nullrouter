@@ -4,6 +4,7 @@ mod fusion;
 mod handlers;
 mod inspector;
 mod models;
+mod payload_limit;
 mod pipeline;
 mod pxpipe;
 mod requests;
@@ -12,6 +13,7 @@ mod routes;
 mod state_client;
 mod video;
 
+pub use payload_limit::PayloadLimitEnvelope;
 pub use pipeline::Runtime;
 pub use routes::configure;
 

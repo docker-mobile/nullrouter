@@ -85,7 +85,9 @@ pub struct StreamSummary {
     /// JSON frame inside a protobuf stream, so the failure is discovered after the response headers have
     /// already said 200 — too late to answer with a status code. The text path sets it when the read
     /// ends abnormally (a total-request timeout or a transport error mid-stream): the frames already
-    /// delivered are a truncated answer, and the summary must say so rather than read as complete.
+    /// delivered are a truncated answer, and the summary must say so rather than read as complete. It
+    /// also sets it when the read ends cleanly but delivered nothing — a 200 stream that closed
+    /// without sending a single frame, which is upstream malfunctioning rather than an empty answer.
     pub error: Option<String>,
 }
 
@@ -184,6 +186,14 @@ impl ByteLines {
 /// ended before upstream said it was finished.
 const TRUNCATED_FINISH_REASON: &str = "error";
 
+/// The status a zero-frame stream reports: the upstream answered but delivered nothing, so the
+/// failure is its malfunction, not the client's request.
+const ZERO_FRAME_STATUS: u16 = 502;
+
+/// The reason a clean close with zero delivered frames reports, client-visible in the error frame
+/// and in the summary.
+const ZERO_FRAME_REASON: &str = "upstream stream closed without sending any frames";
+
 /// Why an upstream read ended abnormally — mid-stream, not with a clean close or an upstream
 /// terminator.
 ///
@@ -275,6 +285,9 @@ where
     // Set when the read ends abnormally — the total-request timeout or a transport error — rather
     // than with a clean close or an upstream terminator.
     let mut abnormal_end: Option<AbnormalEnd> = None;
+    // Frames the sink accepted from upstream data, so a stream that delivered none is
+    // distinguishable from one that delivered content.
+    let mut delivered_frames = 0_usize;
 
     'outer: while let Some(chunk) = body.next().await {
         let bytes = match chunk {
@@ -287,7 +300,7 @@ where
             }
         };
         for line in buffer.push(&bytes) {
-            if emit_line(
+            let (flow, delivered) = emit_line(
                 &line,
                 encoding,
                 target,
@@ -297,9 +310,9 @@ where
                 &mut summary,
                 &mut sink,
             )
-            .await
-            .is_break()
-            {
+            .await;
+            delivered_frames += delivered;
+            if flow.is_break() {
                 client_gone = true;
                 break 'outer;
             }
@@ -310,7 +323,7 @@ where
     // terminator that never arrived, so an orphaned codepoint half in it becomes U+FFFD here rather
     // than mid-stream.
     if !client_gone && let Some(line) = buffer.flush() {
-        let _ = emit_line(
+        let (_, delivered) = emit_line(
             &line,
             encoding,
             target,
@@ -321,6 +334,7 @@ where
             &mut sink,
         )
         .await;
+        delivered_frames += delivered;
     }
 
     if !client_gone {
@@ -345,6 +359,30 @@ where
             {
                 client_gone = true;
             }
+        } else if delivered_frames == 0 {
+            // A 200 that closed without sending a single frame is upstream malfunctioning, not a
+            // valid empty answer: a provider killed between the headers and the first frame ends the
+            // read cleanly, and it used to render as a successful empty completion — finish
+            // "stop", a bare terminator, usage 0. The same distinguishing terminal shapes the
+            // abnormal-end path uses mark it here instead, and the log says why.
+            tracing::warn!(
+                status = ZERO_FRAME_STATUS,
+                reason = %ZERO_FRAME_REASON,
+                "upstream stream ended cleanly without delivering any frames; marking the completion failed"
+            );
+            summary.error = Some(ZERO_FRAME_REASON.to_owned());
+            summary.finish_reason = Some(TRUNCATED_FINISH_REASON.to_owned());
+            if sink
+                .send(truncation_frame(
+                    ZERO_FRAME_STATUS,
+                    ZERO_FRAME_REASON,
+                    framing,
+                ))
+                .await
+                .is_err()
+            {
+                client_gone = true;
+            }
         } else {
             // Some upstreams end their stream without ever saying it finished. grok.com just closes the
             // connection, so the finish reason a client waits for has to be synthesized here — after the
@@ -362,11 +400,12 @@ where
         }
     }
 
-    if !client_gone && abnormal_end.is_none() {
+    if !client_gone && abnormal_end.is_none() && delivered_frames > 0 {
         // Some client formats need terminal frames of their own: the Responses
         // API must close every open item and emit `response.completed`, or the
         // client waits forever. A truncated stream already carries its terminal
-        // marker (`response.failed`), which `response.completed` would contradict.
+        // marker (`response.failed`), which `response.completed` would contradict
+        // — and so does a zero-frame stream, which fails the same way.
         for chunk in nullrouter_translate::finalize_response(source, state) {
             if sink.send(frame_for(&chunk, framing, source)).await.is_err() {
                 client_gone = true;
@@ -736,27 +775,29 @@ async fn emit_line<S>(
     state: &mut StreamState,
     summary: &mut StreamSummary,
     sink: &mut S,
-) -> Flow
+) -> (Flow, usize)
 where
     S: FrameSink,
 {
     let Some(frame) = nullrouter_translate::sse::parse_line(line, encoding) else {
-        return Flow::Continue;
+        return (Flow::Continue, 0);
     };
     // Upstream's terminator is replaced by ours after translation completes.
     let Frame::Data(payload) = frame else {
-        return Flow::Continue;
+        return (Flow::Continue, 0);
     };
 
     // Translation is synchronous, so the borrow of `state` ends before the await.
     let translated = translate_response(target, source, &payload, state);
+    let mut delivered = 0_usize;
     for chunk in translated {
         collect_text(&chunk, summary);
         if sink.send(frame_for(&chunk, framing, source)).await.is_err() {
-            return Flow::Break;
+            return (Flow::Break, delivered);
         }
+        delivered += 1;
     }
-    Flow::Continue
+    (Flow::Continue, delivered)
 }
 
 /// Accumulate text, usage, and finish reason for logging, across both client
@@ -1065,9 +1106,9 @@ pub fn error_stream_body(status: u16, message: &str, source: Format) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ByteLines, ClientFraming, TRUNCATED_FINISH_REASON, collapse_stream_to_json,
-        error_stream_body, frame_for, merge_tool_calls, pipe_stream, truncation_frame,
-        upstream_encoding,
+        ByteLines, ClientFraming, TRUNCATED_FINISH_REASON, ZERO_FRAME_REASON,
+        collapse_stream_to_json, error_stream_body, frame_for, merge_tool_calls, pipe_stream,
+        truncation_frame, upstream_encoding,
     };
     use nullrouter_providers::Format;
     use nullrouter_translate::StreamState;
@@ -1377,6 +1418,79 @@ mod tests {
             frames
                 .iter()
                 .all(|frame| !frame.starts_with("data: {\"error\"")),
+            "got {frames:?}"
+        );
+        assert_eq!(frames.last().map(String::as_str), Some("data: [DONE]\n\n"));
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_closes_without_any_frames_fails_instead_of_reading_empty() {
+        // U8: a 200 stream that closed without ever sending a data frame used to render as a
+        // successful empty completion — finish "stop", a bare `data: [DONE]`, usage 0. An upstream
+        // malfunction must be distinguishable: the error state with a clear reason, the same
+        // terminal error shapes the abnormal-end path uses, and the finish reason that says so.
+        let addr = stalled_sse_server(false, b"");
+        let response = response_for(addr, 5_000).await;
+        let mut state = StreamState::new(Clock::System);
+        let mut frames = Vec::new();
+        let summary = pipe_stream(
+            response,
+            Format::OpenAi,
+            Format::OpenAi,
+            &mut state,
+            |frame| {
+                frames.push(frame);
+                Ok(())
+            },
+        )
+        .await;
+
+        assert_eq!(summary.error.as_deref(), Some(ZERO_FRAME_REASON));
+        assert_eq!(
+            summary.finish_reason.as_deref(),
+            Some(TRUNCATED_FINISH_REASON)
+        );
+        assert!(summary.text.is_empty(), "no content was delivered");
+
+        // The error frame stands where the synthesized finish chunk used to, and the
+        // terminator still closes the stream.
+        assert_eq!(frames.len(), 2, "got {frames:?}");
+        let error_frame = frames.first().expect("the error frame");
+        assert!(
+            error_frame.starts_with("data: {\"error\""),
+            "the terminal marker is an error frame, not a finish: got {frames:?}"
+        );
+        assert!(error_frame.contains(ZERO_FRAME_REASON), "got {error_frame}");
+        assert_eq!(frames.get(1).map(String::as_str), Some("data: [DONE]\n\n"));
+    }
+
+    #[tokio::test]
+    async fn a_zero_frame_responses_stream_fails_with_response_failed() {
+        // The same zero-frame stream in the Responses shape: the distinguishing terminal event is
+        // `response.failed`, whose alternative (`response.completed`) would read as a complete
+        // answer.
+        let addr = stalled_sse_server(false, b"");
+        let response = response_for(addr, 5_000).await;
+        let mut state = StreamState::new(Clock::System);
+        let mut frames = Vec::new();
+        let summary = pipe_stream(
+            response,
+            Format::OpenAi,
+            Format::OpenAiResponses,
+            &mut state,
+            |frame| {
+                frames.push(frame);
+                Ok(())
+            },
+        )
+        .await;
+
+        assert_eq!(summary.error.as_deref(), Some(ZERO_FRAME_REASON));
+        assert_eq!(frames.len(), 2, "got {frames:?}");
+        assert!(
+            frames
+                .first()
+                .is_some_and(|frame| frame.starts_with("event: response.failed")),
             "got {frames:?}"
         );
         assert_eq!(frames.last().map(String::as_str), Some("data: [DONE]\n\n"));
