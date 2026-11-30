@@ -178,6 +178,22 @@ const STATUS_RULES: [(u16, bool, u64); 5] = [
     (429, true, 0),
 ];
 
+/// Needles marking a client-caused failure the provider would repeat on every
+/// model and account — a malformed body, say. Falling back cannot help, so the
+/// refusal returns to the client immediately instead of cycling the whole pool
+/// through 30-second cooldowns for a request that can never succeed.
+const FATAL_NEEDLES: [&str; 6] = [
+    "at least one message",
+    "field required",
+    "missing required parameter",
+    "must not be empty",
+    "too short",
+    "no messages provided",
+];
+
+/// Statuses marking the same class when no message distinguishes them.
+const FATAL_STATUSES: [u16; 1] = [400];
+
 /// Classify a failure into a fallback + cooldown decision
 /// (upstream `checkFallbackError`). Text rules win over status rules.
 pub fn check_fallback_error(status: u16, error_text: &str, backoff_level: u32) -> FallbackDecision {
@@ -187,6 +203,19 @@ pub fn check_fallback_error(status: u16, error_text: &str, backoff_level: u32) -
         if !lowered.is_empty() && lowered.contains(needle) {
             return decide(uses_backoff, cooldown_ms, backoff_level);
         }
+    }
+    // A client-caused refusal recurs on every model and account, so falling back
+    // cannot help: the error returns to the client without rotating accounts or
+    // locking any of them. Text rules above still win, so a rate limit that a
+    // provider mislabels as 400 keeps its backoff.
+    if FATAL_NEEDLES.iter().any(|needle| !lowered.is_empty() && lowered.contains(needle))
+        || FATAL_STATUSES.contains(&status)
+    {
+        return FallbackDecision {
+            should_fallback: false,
+            cooldown_ms: 0,
+            new_backoff_level: None,
+        };
     }
     for (rule_status, uses_backoff, cooldown_ms) in STATUS_RULES {
         if rule_status == status {
@@ -353,6 +382,20 @@ mod tests {
         assert!(decision.should_fallback);
         assert_eq!(decision.cooldown_ms, 30_000);
         assert_eq!(decision.new_backoff_level, None);
+    }
+
+    #[test]
+    fn a_client_caused_refusal_returns_without_falling_back() {
+        let decision = check_fallback_error(400, "messages: at least one message is required", 0);
+        assert!(!decision.should_fallback, "a malformed body recurs on every model");
+        assert_eq!(decision.cooldown_ms, 0);
+        assert_eq!(decision.new_backoff_level, None);
+
+        let bare = check_fallback_error(400, "", 0);
+        assert!(!bare.should_fallback, "a bare 400 is the same class");
+
+        let mislabeled = check_fallback_error(400, "rate limit exceeded", 0);
+        assert!(mislabeled.should_fallback, "text rules win over the fatal status");
     }
 
     #[test]
