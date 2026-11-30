@@ -159,6 +159,8 @@ fn route_for_path_selects_state_for_local_db_api_paths() {
         "/api/provider-nodes/validate",
         "/api/providers",
         "/api/providers/connection_1",
+        "/api/users",
+        "/api/users/user_1",
         "/api/combos",
         "/api/combos/combo_1",
         "/api/proxy-pools",

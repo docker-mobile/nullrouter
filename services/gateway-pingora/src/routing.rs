@@ -78,6 +78,7 @@ fn is_catalog_path(path: &str) -> bool {
 fn is_state_path(path: &str) -> bool {
     is_collection_or_item(path, "/api/keys")
         || is_collection_or_item(path, "/api/provider-nodes")
+        || is_collection_or_item(path, "/api/users")
         || is_collection_or_item_except(
             path,
             "/api/providers",
