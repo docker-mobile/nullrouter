@@ -7,6 +7,13 @@ async fn main() -> std::io::Result<()> {
     let server = ServerConfig::from_env();
 
     HttpServer::new(|| App::new().configure(configure))
+        // TCP_NODELAY, for the same reason as `nullrouter-runtime` — see the long note in
+        // `services/runtime-actix/src/main.rs`.
+        .on_connect(|connection, _extensions| {
+            if let Some(stream) = connection.downcast_ref::<actix_web::rt::net::TcpStream>() {
+                let _ = stream.set_nodelay(true);
+            }
+        })
         .bind((server.host.as_str(), server.port))?
         .run()
         .await

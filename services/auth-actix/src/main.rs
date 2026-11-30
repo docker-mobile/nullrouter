@@ -17,6 +17,13 @@ async fn main() -> io::Result<()> {
     .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
 
     HttpServer::new(move || App::new().configure(configure(service.clone())))
+        // TCP_NODELAY, for the same reason as `nullrouter-runtime` — see the long note in
+        // `services/runtime-actix/src/main.rs`.
+        .on_connect(|connection, _extensions| {
+            if let Some(stream) = connection.downcast_ref::<actix_web::rt::net::TcpStream>() {
+                let _ = stream.set_nodelay(true);
+            }
+        })
         .bind(listen_addr)?
         .run()
         .await

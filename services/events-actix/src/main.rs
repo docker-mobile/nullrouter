@@ -33,6 +33,8 @@ async fn main() -> std::io::Result<()> {
             let _ = stream.set_nodelay(true);
         }
     })
+    // SSE connections never end, so actix's 30s default drain would burn every restart.
+    .shutdown_timeout(2)
     .bind((server.host.as_str(), server.port))?
     .run()
     .await;

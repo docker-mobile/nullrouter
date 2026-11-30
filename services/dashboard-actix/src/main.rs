@@ -21,6 +21,13 @@ async fn main() -> std::io::Result<()> {
         .map_or_else(DashboardConfig::default, DashboardConfig::new);
 
     HttpServer::new(move || App::new().configure(config.clone().into_configurer()))
+        // TCP_NODELAY, for the same reason as `nullrouter-runtime` — see the long note in
+        // `services/runtime-actix/src/main.rs`.
+        .on_connect(|connection, _extensions| {
+            if let Some(stream) = connection.downcast_ref::<actix_web::rt::net::TcpStream>() {
+                let _ = stream.set_nodelay(true);
+            }
+        })
         .bind((args.host.as_str(), args.port))?
         .run()
         .await
