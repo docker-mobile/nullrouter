@@ -42,7 +42,7 @@ run_check clippy_all 'cd /root/nullrouter && cargo clippy --workspace --exclude 
 run_check dashboard_tests 'cd /root/nullrouter && cargo test -p nullrouter-dashboard-wasm'
 run_check css_build 'cd /root/nullrouter/apps/dashboard-leptos && npm run css'
 run_check css_contract 'cd /root/nullrouter && cargo test -p nullrouter-dashboard-host --test css_contract'
-run_check wasm_bundle 'cd /root/nullrouter && cargo build -p nullrouter-dashboard-wasm --lib --target wasm32-unknown-unknown --release && wasm-bindgen --target web --out-dir services/dashboard-actix/static/pkg --out-name dashboard_leptos target/wasm32-unknown-unknown/release/nullrouter_dashboard_wasm.wasm'
+run_check wasm_bundle 'cd /root/nullrouter && cargo build -p nullrouter-dashboard-wasm --lib --target wasm32-unknown-unknown --release && tmp=$(mktemp -d services/dashboard-actix/static/.pkg-tmp.XXXXXX) && wasm-bindgen --target web --out-dir "$tmp" --out-name dashboard_leptos target/wasm32-unknown-unknown/release/nullrouter_dashboard_wasm.wasm && rm -rf services/dashboard-actix/static/pkg.old && mv services/dashboard-actix/static/pkg services/dashboard-actix/static/pkg.old && mv "$tmp" services/dashboard-actix/static/pkg && rm -rf services/dashboard-actix/static/pkg.old'
 
 BASE="${NULLROUTER_BASE_PORT:-20128}"
 STATE=$((BASE + 6))

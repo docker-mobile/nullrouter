@@ -56,26 +56,43 @@ start_service() {
     PIDS+=($!)
 }
 
+# Service -> "port /health-path" for the per-service readiness gate. The api and
+# the gateway answer /api/health; a bare /health is not a route on either.
+service_endpoint() {
+    case "$1" in
+        nullrouter-state)          echo "$((NULLROUTER_BASE_PORT + 6)) /health" ;;
+        nullrouter-runtime)        echo "$((NULLROUTER_BASE_PORT + 4)) /health" ;;
+        nullrouter-api)            echo "$((NULLROUTER_BASE_PORT + 1)) /api/health" ;;
+        nullrouter-events)         echo "$((NULLROUTER_BASE_PORT + 5)) /health" ;;
+        nullrouter-catalog)        echo "$((NULLROUTER_BASE_PORT + 3)) /health" ;;
+        nullrouter-auth)           echo "$((NULLROUTER_BASE_PORT + 7)) /health" ;;
+        nullrouter-dashboard-host) echo "$((NULLROUTER_BASE_PORT + 2)) /health" ;;
+        nullrouter-gateway)        echo "$NULLROUTER_BASE_PORT /api/health" ;;
+    esac
+}
+
+wait_healthy() {
+    local name=$1 endpoint health_path
+    read -r endpoint health_path <<< "$(service_endpoint "$name")"
+    for _ in $(seq 1 100); do
+        curl -fsS "http://127.0.0.1:${endpoint}${health_path}" >/dev/null 2>&1 && return 0
+        sleep 0.2
+    done
+    log "$name did not answer on :$endpoint — tail $LOG_DIR/$name.log"
+    return 1
+}
+
 start_all() {
     log "starting ${#SERVICES[@]} services on base port $NULLROUTER_BASE_PORT"
-    start_service nullrouter-state
-    for _ in $(seq 1 50); do
-        curl -fsS "http://127.0.0.1:$((NULLROUTER_BASE_PORT + 6))/health" >/dev/null 2>&1 && break
-        sleep 0.2
-    done
-    for service in "${SERVICES[@]:1}"; do
+    for service in "${SERVICES[@]}"; do
         start_service "$service"
+        # Each later service fronts the ones before it (the gateway last), so a
+        # listener that is not ready yet turns the boot window into 502s and
+        # ConnectRefused for anything probing through the edge.
+        wait_healthy "$service" || return 1
     done
-    for _ in $(seq 1 100); do
-        if curl -fsS "http://127.0.0.1:$NULLROUTER_BASE_PORT/api/health" >/dev/null 2>&1; then
-            log "ready — dashboard http://127.0.0.1:$NULLROUTER_BASE_PORT/dashboard"
-            log "watching for changes (logs: $LOG_DIR)"
-            return 0
-        fi
-        sleep 0.2
-    done
-    log "gateway did not answer on :$NULLROUTER_BASE_PORT — tail $LOG_DIR/nullrouter-gateway.log"
-    return 1
+    log "ready — dashboard http://127.0.0.1:$NULLROUTER_BASE_PORT/dashboard"
+    log "watching for changes (logs: $LOG_DIR)"
 }
 
 restart_all() {
@@ -101,9 +118,20 @@ build_wasm() {
     fi
     rustup target add wasm32-unknown-unknown
     cargo build -p nullrouter-dashboard-wasm --lib --target wasm32-unknown-unknown --release
-    wasm-bindgen --target web --out-dir services/dashboard-actix/static/pkg \
+    # Write the bundle beside the live one and swap by rename: the host serves
+    # this directory, so an in-place rewrite 404s /pkg/* for anything loading
+    # mid-rebuild. The temp dir sits on the same filesystem so the swap is one
+    # rename, and the old bundle survives until the new one is in place.
+    local pkg=services/dashboard-actix/static/pkg
+    local tmp
+    tmp=$(mktemp -d services/dashboard-actix/static/.pkg-tmp.XXXXXX)
+    wasm-bindgen --target web --out-dir "$tmp" \
         --out-name dashboard_leptos \
         target/wasm32-unknown-unknown/release/nullrouter_dashboard_wasm.wasm
+    rm -rf "$pkg.old"
+    mv "$pkg" "$pkg.old"
+    mv "$tmp" "$pkg"
+    rm -rf "$pkg.old"
 }
 
 build_native() {
