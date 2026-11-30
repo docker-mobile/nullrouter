@@ -187,13 +187,6 @@ fn api_base(variable: &str, default: &str) -> String {
         )
 }
 
-fn client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .timeout(CALL_TIMEOUT)
-        .build()
-        .map_err(|error| error.to_string())
-}
-
 /// A generated project name, when the caller does not supply one.
 ///
 /// Upstream's `relay-${Date.now().toString(36)}`, which is the same shape and the same collision
@@ -372,10 +365,7 @@ async fn cloudflare(state: web::Data<crate::StateClient>, body: web::Bytes) -> H
         Ok(name) => name,
         Err(error) => return refuse(StatusCode::BAD_REQUEST, error),
     };
-    let client = match client() {
-        Ok(client) => client,
-        Err(error) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, error),
-    };
+    let client = &crate::http_client::CLIENT;
 
     let base = api_base(CLOUDFLARE_API_VAR, CLOUDFLARE_API);
     let script_url = format!("{base}/accounts/{account}/workers/scripts/{name}");
@@ -412,6 +402,7 @@ async fn cloudflare(state: web::Data<crate::StateClient>, body: web::Bytes) -> H
 
     let upload = client
         .put(&script_url)
+        .timeout(CALL_TIMEOUT)
         .bearer_auth(token)
         .multipart(form)
         .send()
@@ -437,6 +428,7 @@ async fn cloudflare(state: web::Data<crate::StateClient>, body: web::Bytes) -> H
     // Best-effort: it may already be on, and the next call is what decides reachability.
     let _ = client
         .post(format!("{script_url}/subdomain"))
+        .timeout(CALL_TIMEOUT)
         .bearer_auth(token)
         .json(&serde_json::json!({ "enabled": true }))
         .send()
@@ -444,6 +436,7 @@ async fn cloudflare(state: web::Data<crate::StateClient>, body: web::Bytes) -> H
 
     let subdomain = client
         .get(format!("{base}/accounts/{account}/workers/subdomain"))
+        .timeout(CALL_TIMEOUT)
         .bearer_auth(token)
         .send()
         .await
@@ -520,14 +513,12 @@ async fn deno(state: web::Data<crate::StateClient>, body: web::Bytes) -> HttpRes
         Ok(name) => name,
         Err(error) => return refuse(StatusCode::BAD_REQUEST, error),
     };
-    let client = match client() {
-        Ok(client) => client,
-        Err(error) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, error),
-    };
+    let client = &crate::http_client::CLIENT;
     let base = api_base(DENO_API_VAR, DENO_API);
 
     let created = client
         .post(format!("{base}/apps"))
+        .timeout(CALL_TIMEOUT)
         .bearer_auth(token)
         .json(&serde_json::json!({
             "slug": name,
@@ -575,6 +566,7 @@ async fn deno(state: web::Data<crate::StateClient>, body: web::Bytes) -> HttpRes
 
     let deployed_revision = client
         .post(format!("{base}/apps/{app_id}/deploy"))
+        .timeout(CALL_TIMEOUT)
         .bearer_auth(token)
         .json(&serde_json::json!({
             "assets": {
@@ -590,7 +582,7 @@ async fn deno(state: web::Data<crate::StateClient>, body: web::Bytes) -> HttpRes
                 Ok(response) => response.text().await.unwrap_or_default(),
                 Err(error) => error.to_string(),
             };
-            delete_deno_app(&client, &base, token, &app_id).await;
+            delete_deno_app(client, &base, token, &app_id).await;
             return refuse(StatusCode::BAD_GATEWAY, format!("Deploy failed: {detail}"));
         }
     };
@@ -613,7 +605,7 @@ async fn deno(state: web::Data<crate::StateClient>, body: web::Bytes) -> HttpRes
     let mut attempts = 0_u32;
     while status == "queued" || status == "building" {
         if attempts >= BUILD_ATTEMPTS {
-            delete_deno_app(&client, &base, token, &app_id).await;
+            delete_deno_app(client, &base, token, &app_id).await;
             return refuse(
                 StatusCode::GATEWAY_TIMEOUT,
                 "The Deno build did not finish within 60 seconds.",
@@ -622,6 +614,7 @@ async fn deno(state: web::Data<crate::StateClient>, body: web::Bytes) -> HttpRes
         actix_web::rt::time::sleep(BUILD_POLL).await;
         let polled = client
             .get(format!("{base}/revisions/{revision_id}"))
+            .timeout(CALL_TIMEOUT)
             .bearer_auth(token)
             .send()
             .await;
@@ -646,7 +639,7 @@ async fn deno(state: web::Data<crate::StateClient>, body: web::Bytes) -> HttpRes
     }
 
     if status != "succeeded" {
-        delete_deno_app(&client, &base, token, &app_id).await;
+        delete_deno_app(client, &base, token, &app_id).await;
         return refuse(
             StatusCode::BAD_GATEWAY,
             format!("The Deno build finished with status {status:?} rather than succeeding."),
@@ -667,6 +660,7 @@ async fn deno(state: web::Data<crate::StateClient>, body: web::Bytes) -> HttpRes
 async fn delete_deno_app(client: &reqwest::Client, base: &str, token: &str, app_id: &str) {
     let _ = client
         .delete(format!("{base}/apps/{app_id}"))
+        .timeout(CALL_TIMEOUT)
         .bearer_auth(token)
         .send()
         .await;
@@ -706,14 +700,12 @@ async fn vercel(state: web::Data<crate::StateClient>, body: web::Bytes) -> HttpR
         Ok(name) => name,
         Err(error) => return refuse(StatusCode::BAD_REQUEST, error),
     };
-    let client = match client() {
-        Ok(client) => client,
-        Err(error) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, error),
-    };
+    let client = &crate::http_client::CLIENT;
     let base = api_base(VERCEL_API_VAR, VERCEL_API);
 
     let created = client
         .post(format!("{base}/v13/deployments"))
+        .timeout(CALL_TIMEOUT)
         .bearer_auth(token)
         .json(&serde_json::json!({
             "name": name,
@@ -779,6 +771,7 @@ async fn vercel(state: web::Data<crate::StateClient>, body: web::Bytes) -> HttpR
     // deployment is still usable if protection happened to be off already.
     let _ = client
         .patch(format!("{base}/v9/projects/{project_id}"))
+        .timeout(CALL_TIMEOUT)
         .bearer_auth(token)
         .json(&serde_json::json!({ "ssoProtection": Value::Null }))
         .send()
@@ -790,6 +783,7 @@ async fn vercel(state: web::Data<crate::StateClient>, body: web::Bytes) -> HttpR
     let ready_url = loop {
         let polled = client
             .get(format!("{base}/v13/deployments/{deployment_id}"))
+            .timeout(CALL_TIMEOUT)
             .bearer_auth(token)
             .send()
             .await;

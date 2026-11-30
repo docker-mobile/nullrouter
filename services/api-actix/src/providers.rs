@@ -134,20 +134,12 @@ async fn suggested_models(query: web::Query<SuggestedModelsQuery>) -> HttpRespon
         );
     }
 
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(CATALOGUE_TIMEOUT)
-        .build()
-    else {
-        return responses::json(
-            StatusCode::OK,
-            &SuggestedModelsResponse { data: Vec::new() },
-        );
-    };
+    let client = &crate::http_client::CLIENT;
 
     // Every failure past this point is an empty list, as upstream does: this is a
     // convenience list beside a text field the user can always type into, so a catalogue
     // being down must not present as a dashboard error.
-    let body = match client.get(url).send().await {
+    let body = match client.get(url).timeout(CATALOGUE_TIMEOUT).send().await {
         Ok(response) if response.status().is_success() => response.text().await.unwrap_or_default(),
         Ok(response) => {
             tracing::info!(

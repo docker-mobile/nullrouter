@@ -166,10 +166,7 @@ fn store_listing(body: &Value) {
 
 /// Walk the registry's pages and flatten what is directly connectable.
 async fn fetch_registry() -> Result<Vec<Value>, String> {
-    let client = reqwest::Client::builder()
-        .timeout(REGISTRY_TIMEOUT)
-        .build()
-        .map_err(|error| error.to_string())?;
+    let client = &crate::http_client::CLIENT;
     let deadline = std::time::Instant::now() + REGISTRY_TIMEOUT;
 
     let mut servers: Vec<Value> = Vec::new();
@@ -190,6 +187,7 @@ async fn fetch_registry() -> Result<Vec<Value>, String> {
         }
         let response = client
             .get(&url)
+            .timeout(REGISTRY_TIMEOUT)
             .header(reqwest::header::ACCEPT, "application/json")
             .send()
             .await
@@ -393,10 +391,7 @@ fn probe_target_is_allowed(url: &str) -> Result<(), String> {
 /// The middle step is not optional decoration: the MCP specification requires the notification
 /// before any other request, and a compliant server answers `tools/list` with an error without it.
 async fn probe(url: &str) -> Result<Value, String> {
-    let client = reqwest::Client::builder()
-        .timeout(PROBE_TIMEOUT)
-        .build()
-        .map_err(|error| error.to_string())?;
+    let client = &crate::http_client::CLIENT;
 
     let initialise = serde_json::json!({
         "jsonrpc": "2.0",
@@ -408,7 +403,7 @@ async fn probe(url: &str) -> Result<Value, String> {
             "clientInfo": {"name": "nullrouter", "version": "1"},
         },
     });
-    let response = send(&client, url, None, &initialise)
+    let response = send(client, url, None, &initialise)
         .await
         .map_err(|error| error.to_string())?;
     if matches!(response.status().as_u16(), 401 | 403) {
@@ -439,10 +434,10 @@ async fn probe(url: &str) -> Result<Value, String> {
     });
     // Failure is ignored, as upstream does: a server that does not want the notification still
     // answers the list.
-    let _ = send(&client, url, session.as_deref(), &initialised).await;
+    let _ = send(client, url, session.as_deref(), &initialised).await;
 
     let list = serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
-    let response = send(&client, url, session.as_deref(), &list)
+    let response = send(client, url, session.as_deref(), &list)
         .await
         .map_err(|error| error.to_string())?;
     if matches!(response.status().as_u16(), 401 | 403) {
@@ -491,6 +486,7 @@ async fn send(
 ) -> reqwest::Result<reqwest::Response> {
     let mut request = client
         .post(url)
+        .timeout(PROBE_TIMEOUT)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .header(
             reqwest::header::ACCEPT,

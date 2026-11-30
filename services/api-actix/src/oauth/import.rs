@@ -204,13 +204,11 @@ pub(super) async fn gitlab_pat(
         None => gitlab_default_base(),
     };
 
-    let client = match reqwest::Client::builder().timeout(VERIFY_TIMEOUT).build() {
-        Ok(client) => client,
-        Err(error) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-    };
+    let client = &crate::http_client::CLIENT;
 
     let response = client
         .get(format!("{base}/api/v4/user"))
+        .timeout(VERIFY_TIMEOUT)
         .header("Private-Token", token)
         .header(reqwest::header::ACCEPT, "application/json")
         .send()
@@ -331,10 +329,7 @@ pub(super) async fn kiro_api_key(
         None => KIRO_DEFAULT_REGION.to_owned(),
     };
 
-    let client = match reqwest::Client::builder().timeout(VERIFY_TIMEOUT).build() {
-        Ok(client) => client,
-        Err(error) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-    };
+    let client = &crate::http_client::CLIENT;
 
     // The region is already pattern-checked, which is what makes interpolating it into the host safe.
     let endpoint = format!(
@@ -343,6 +338,7 @@ pub(super) async fn kiro_api_key(
     );
     let response = client
         .get(&endpoint)
+        .timeout(VERIFY_TIMEOUT)
         .header(reqwest::header::AUTHORIZATION, format!("Bearer {api_key}"))
         // Amazon Q distinguishes an API key from a bearer access token by this header alone; without
         // it the key is read as an SSO token and rejected.
@@ -767,14 +763,11 @@ pub(super) async fn kiro_import(
         None => KIRO_DEFAULT_REGION.to_owned(),
     };
 
-    let client = match reqwest::Client::builder().timeout(VERIFY_TIMEOUT).build() {
-        Ok(client) => client,
-        Err(error) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-    };
+    let client = &crate::http_client::CLIENT;
 
     let refreshed = match idc {
-        Some((id, secret)) => kiro_idc_refresh(&client, refresh_token, id, secret, &region).await,
-        None => kiro_social_refresh(&client, refresh_token).await,
+        Some((id, secret)) => kiro_idc_refresh(client, refresh_token, id, secret, &region).await,
+        None => kiro_social_refresh(client, refresh_token).await,
     };
     let refreshed = match refreshed {
         Ok(refreshed) => refreshed,
@@ -867,6 +860,7 @@ async fn kiro_idc_refresh(
     let endpoint = format!("{}/token", kiro_oidc_base(region));
     let sent = client
         .post(&endpoint)
+        .timeout(VERIFY_TIMEOUT)
         .json(&serde_json::json!({
             "clientId": client_id,
             "clientSecret": client_secret,
@@ -886,6 +880,7 @@ async fn kiro_social_refresh(
     let endpoint = format!("{}/refreshToken", kiro_social_base());
     let sent = client
         .post(&endpoint)
+        .timeout(VERIFY_TIMEOUT)
         .json(&serde_json::json!({ "refreshToken": refresh_token }))
         .send()
         .await;
@@ -984,16 +979,14 @@ pub(super) async fn iflow_cookie(
         Err(error) => return refuse(StatusCode::BAD_REQUEST, error),
     };
 
-    let client = match reqwest::Client::builder().timeout(VERIFY_TIMEOUT).build() {
-        Ok(client) => client,
-        Err(error) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-    };
+    let client = &crate::http_client::CLIENT;
     let base = iflow_base();
     let endpoint = format!("{base}{IFLOW_KEY_PATH}");
 
     // Step one: read the current key, for its name. Nothing is stored from this call.
     let read = client
         .get(&endpoint)
+        .timeout(VERIFY_TIMEOUT)
         .header(reqwest::header::COOKIE, &session)
         .header(reqwest::header::ACCEPT, "application/json, text/plain, */*")
         .header(reqwest::header::USER_AGENT, IFLOW_USER_AGENT)
@@ -1017,6 +1010,7 @@ pub(super) async fn iflow_cookie(
     // Step two: post the name back, which rotates the key. This is the mutation.
     let rotated = client
         .post(&endpoint)
+        .timeout(VERIFY_TIMEOUT)
         .header(reqwest::header::COOKIE, &session)
         .header(reqwest::header::ACCEPT, "application/json, text/plain, */*")
         .header(reqwest::header::USER_AGENT, IFLOW_USER_AGENT)

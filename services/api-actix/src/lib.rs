@@ -12,6 +12,7 @@ mod combos;
 mod errors;
 mod handlers;
 mod headroom;
+mod http_client;
 mod json_body;
 mod keys;
 mod lifecycle;

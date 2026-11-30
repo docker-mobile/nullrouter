@@ -182,13 +182,13 @@ async fn post_catalog_sync() -> HttpResponse {
     }
 
     let (default_providers, default_models) = default_catalog_stats();
-    let client = reqwest::Client::builder().timeout(FETCH_TIMEOUT).build();
     let now = current_iso8601();
 
-    let fetch_result = match client {
-        Ok(client) => client.get(CATALOG_URL).send().await,
-        Err(error) => Err(error),
-    };
+    let fetch_result = crate::http_client::CLIENT
+        .get(CATALOG_URL)
+        .timeout(FETCH_TIMEOUT)
+        .send()
+        .await;
 
     let outcome = match fetch_result {
         Ok(response) if response.status().is_success() => match response.text().await {

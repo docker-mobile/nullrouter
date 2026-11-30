@@ -106,20 +106,9 @@ async fn test_pool(
 }
 
 async fn test_relay(relay_url: &str) -> (bool, Option<u16>, Option<String>, Option<String>) {
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-    else {
-        return (
-            false,
-            None,
-            None,
-            Some("Failed to build HTTP client".to_owned()),
-        );
-    };
-
-    match client
+    match crate::http_client::CLIENT
         .get(relay_url)
+        .timeout(std::time::Duration::from_secs(10))
         .header("x-relay-target", "https://httpbin.org")
         .header("x-relay-path", "/get")
         .send()
