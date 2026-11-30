@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 use serde_json::{Map, Value, json};
 
 use crate::concerns::{UsageKind, from_openai_finish, to_openai_usage};
-use crate::response::ollama_to_openai;
+use crate::response::{mlai_to_openai, ollama_to_openai};
 use crate::schema::{claude_block, openai_block, openai_finish, role};
 use crate::state::StreamState;
 use nullrouter_providers::Format;
@@ -36,6 +36,7 @@ pub fn translate_body(target: Format, source: Format, body: &Value, state: &Stre
             gemini_body_to_openai(body, state)
         }
         Format::Ollama => ollama_to_openai::body_to_openai(body, state),
+        Format::MlAi => mlai_body_to_openai(body, state),
         // Already OpenAI-shaped, or a format with no ported body translator.
         _ => body.clone(),
     };
@@ -348,6 +349,38 @@ fn tool_input(raw: Option<&Value>) -> Value {
     }
 }
 
+/// A whole-body ML.ai quick-route response as an OpenAI `chat.completion`.
+///
+/// `complete` answers with `{items:[{text,...}]}` and `commit-message` with `{message}`. Both are
+/// converted here so a client that did not ask for a stream still gets `choices`, not a provider
+/// object it cannot parse. An already OpenAI-shaped reply is left untouched.
+fn mlai_body_to_openai(body: &Value, state: &StreamState) -> Value {
+    if body.get("choices").is_some() {
+        return body.clone();
+    }
+    let text = mlai_to_openai::payload_text(body).unwrap_or_default();
+    let id = state
+        .message_id
+        .clone()
+        .unwrap_or_else(|| format!("chatcmpl-mlai-{}", state.clock.now_millis()));
+    let created = state
+        .mlai_created
+        .unwrap_or_else(|| state.clock.now_seconds());
+    let model = state
+        .model
+        .clone()
+        .or_else(|| body.get("model").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_else(|| "mlai".to_owned());
+    completion(
+        &id,
+        &model,
+        created,
+        assistant_message(&text, "", Vec::new()),
+        "stop",
+        None,
+    )
+}
+
 /// An OpenAI assistant message from its three possible parts.
 fn assistant_message(text: &str, reasoning: &str, tool_calls: Vec<Value>) -> Value {
     let mut message = Map::new();
@@ -427,6 +460,39 @@ mod tests {
 
     const fn state() -> StreamState {
         StreamState::new(Clock::Fixed(1_700_000_123_456))
+    }
+
+    #[test]
+    fn mlai_completion_items_become_an_openai_completion() {
+        let body = json!({
+            "items": [
+                { "text": "let x = ", "kind": "inline" },
+                { "text": "1;", "kind": "inline" }
+            ]
+        });
+        let out = translate_body(Format::MlAi, Format::OpenAi, &body, &state());
+        assert_eq!(
+            out.get("object").and_then(Value::as_str),
+            Some("chat.completion")
+        );
+        assert_eq!(
+            out.pointer("/choices/0/message/content"),
+            Some(&json!("let x = 1;"))
+        );
+        assert_eq!(
+            out.pointer("/choices/0/finish_reason"),
+            Some(&json!("stop"))
+        );
+    }
+
+    #[test]
+    fn mlai_commit_message_becomes_an_openai_completion() {
+        let body = json!({ "message": "fix: off-by-one" });
+        let out = translate_body(Format::MlAi, Format::OpenAi, &body, &state());
+        assert_eq!(
+            out.pointer("/choices/0/message/content"),
+            Some(&json!("fix: off-by-one"))
+        );
     }
 
     #[test]
