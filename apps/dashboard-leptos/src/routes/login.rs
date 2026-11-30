@@ -71,10 +71,7 @@ pub fn Login() -> impl IntoView {
     };
 
     let headline = t!("login.description");
-    let password_label = t!("login.password");
-    // The card heading and the field's label are the same word but two separate `String`s: both are
-    // moved into the tree, and one binding cannot be used twice.
-    let field_label = password_label.clone();
+    let field_label = t!("login.password");
     let submit_label = t!("login.submit");
 
     view! {
@@ -117,10 +114,6 @@ pub fn Login() -> impl IntoView {
                                 submit();
                             }
                         >
-                            // One heading for the card, and the field's own label beneath it. A second
-                            // `<h1>` saying "Password" above a field labelled "Password" read as a
-                            // duplicate rather than as structure.
-                            <h1 class="text-sm font-medium">{password_label}</h1>
                             // The account name. Shown even though a shared-password install leaves
                             // it empty: once an account exists the auth service refuses a
                             // password-only credential, and a field that appears only sometimes is
