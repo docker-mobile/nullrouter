@@ -453,14 +453,71 @@ pub fn price_rows(body: &str) -> Result<Vec<PriceRow>, crate::api::ApiError> {
 
 /// A store timestamp, rendered for display.
 ///
-/// The state service writes `unix-ms:1788527311412` rather than an ISO string, so showing the field
-/// verbatim would put that prefix on screen. Anything that does not parse is passed through
-/// unchanged: an older build's bare integer or a future ISO string is still more informative than a
-/// blank cell.
+/// The state service writes `unix-ms:1788527311412` rather than an ISO string, so showing the
+/// field verbatim would put raw milliseconds on screen. A parseable value renders as a relative
+/// age — a recent sign-in reads as "5m ago", an older one as its UTC civil date — and anything
+/// that does not parse passes through unchanged: an older build's bare integer or a future ISO
+/// string is still more informative than a blank cell.
 pub fn timestamp_label(value: &str) -> String {
-    value
-        .strip_prefix("unix-ms:")
-        .map_or_else(|| value.to_owned(), str::to_owned)
+    timestamp_label_at(value, now_ms())
+}
+
+/// [`Self::timestamp_label`] against an explicit clock, so the rendering is testable.
+pub fn timestamp_label_at(value: &str, now: i64) -> String {
+    let Some(raw) = value.strip_prefix("unix-ms:") else {
+        return value.to_owned();
+    };
+    let Ok(ms) = raw.parse::<i64>() else {
+        return raw.to_owned();
+    };
+    let delta = (now - ms).max(0);
+    if delta < 60_000 {
+        return "just now".to_owned();
+    }
+    if delta < 3_600_000 {
+        return format!("{}m ago", delta / 60_000);
+    }
+    if delta < 86_400_000 {
+        return format!("{}h ago", delta / 3_600_000);
+    }
+    if delta < 30 * 86_400_000 {
+        return format!("{}d ago", delta / 86_400_000);
+    }
+    civil_label(ms)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn now_ms() -> i64 {
+    js_sys::Date::now() as i64
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// UTC civil date from epoch milliseconds (Howard Hinnant's civil_from_days), so the label works
+/// identically on wasm32 and the native test target without a date dependency.
+fn civil_label(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
+    let secs_of_day = secs.rem_euclid(86_400);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", secs_of_day / 3600, (secs_of_day % 3600) / 60)
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
 /// Whether the state service will accept this combo name.
@@ -506,7 +563,7 @@ fn hex_digit(value: u8) -> char {
 mod tests {
     use super::{
         Availability, CombosList, CustomModels, DisabledModels, ModelTestResult, ModelsList,
-        is_valid_combo_name, price_rows, timestamp_label,
+        is_valid_combo_name, price_rows, timestamp_label, timestamp_label_at,
     };
 
     /// `GET /api/models`, captured from the running router.
@@ -659,8 +716,28 @@ mod tests {
     }
 
     #[test]
-    fn a_store_timestamp_loses_its_prefix_for_display() {
-        assert_eq!(timestamp_label("unix-ms:1788527311412"), "1788527311412");
+    fn a_store_timestamp_reads_as_a_relative_age() {
+        let now = 1_788_527_311_412i64;
+        assert_eq!(timestamp_label_at("unix-ms:1788527311412", now), "just now");
+        assert_eq!(
+            timestamp_label_at("unix-ms:1788527311412", now + 300_000),
+            "5m ago"
+        );
+        assert_eq!(
+            timestamp_label_at("unix-ms:1788527311412", now + 7_200_000),
+            "2h ago"
+        );
+        assert_eq!(
+            timestamp_label_at("unix-ms:1788527311412", now + 3 * 86_400_000),
+            "3d ago"
+        );
+        // Older than the relative window: the UTC civil date, format-pinned.
+        let label = timestamp_label_at("unix-ms:1788527311412", now + 60 * 86_400_000);
+        assert_eq!(label.len(), 16, "{label}");
+        assert_eq!(&label[4..5], "-", "{label}");
+        assert_eq!(&label[7..8], "-", "{label}");
+        assert_eq!(&label[10..11], " ", "{label}");
+        assert_eq!(&label[13..14], ":", "{label}");
     }
 
     #[test]
