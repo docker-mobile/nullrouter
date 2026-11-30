@@ -619,6 +619,51 @@ fn usage_from_openai(usage: &Value) -> nullrouter_translate::Usage {
     }
 }
 
+/// Present a single whole-body JSON response as client stream frames.
+///
+/// Some providers choose the response shape per route: ML.ai's `complete` and `commit-message`
+/// endpoints answer with one JSON document while `edit` sends SSE. When a client asked for a
+/// stream, that document still needs the usual chunk framing and terminal events, so it is read in
+/// full, translated once, and re-serialized exactly like a streamed chunk would be.
+pub async fn pipe_json_as_stream<S>(
+    response: Response,
+    target: Format,
+    source: Format,
+    state: &mut StreamState,
+    mut sink: S,
+) -> StreamSummary
+where
+    S: FrameSink,
+{
+    let framing = ClientFraming::for_format(source);
+    let mut summary = StreamSummary::default();
+    let Ok(bytes) = response.bytes().await else {
+        return summary;
+    };
+    let Ok(raw) = serde_json::from_slice::<Value>(&bytes) else {
+        return summary;
+    };
+
+    for chunk in translate_response(target, source, &raw, state) {
+        collect_text(&chunk, &mut summary);
+        if sink.send(frame_for(&chunk, framing, source)).await.is_err() {
+            return summary;
+        }
+    }
+    for chunk in nullrouter_translate::finalize_upstream(target, source, state) {
+        collect_text(&chunk, &mut summary);
+        if sink.send(frame_for(&chunk, framing, source)).await.is_err() {
+            return summary;
+        }
+    }
+    for chunk in nullrouter_translate::finalize_response(source, state) {
+        if sink.send(frame_for(&chunk, framing, source)).await.is_err() {
+            return summary;
+        }
+    }
+    summary
+}
+
 /// Collapse an upstream stream into a single non-streaming JSON body.
 ///
 /// Used when a provider forces streaming but the client asked for JSON

@@ -253,10 +253,15 @@ pub fn fallback_count(provider: &str) -> usize {
 }
 
 /// Build the outbound request headers for a provider call.
+///
+/// `model` is needed because a provider's credential can depend on the route a model selects: ML.ai's
+/// quick routes take the account's device token, while its model gateway takes a run token that the
+/// pipeline mints per attempt.
 pub fn build_headers(
     provider: &str,
     credentials: &Credentials,
     stream: bool,
+    model: &str,
 ) -> BTreeMap<String, String> {
     let mut headers = BTreeMap::new();
     headers.insert("Content-Type".to_owned(), "application/json".to_owned());
@@ -293,7 +298,7 @@ pub fn build_headers(
     // header, for one. Applied last so it can remove what `apply_auth` inserted: leaving an
     // `Authorization` header on a cookie-authenticated web endpoint is how a request gets rejected for
     // carrying two conflicting credentials.
-    if let Some(override_headers) = crate::bespoke::auth_override(provider, credentials) {
+    if let Some(override_headers) = crate::bespoke::auth_override(provider, credentials, model) {
         headers.remove("Authorization");
         headers.remove("x-api-key");
         for (key, value) in override_headers {
@@ -471,7 +476,7 @@ mod tests {
 
     #[test]
     fn openai_uses_bearer_by_default() {
-        let headers = build_headers("openai", &with_key("sk-test"), false);
+        let headers = build_headers("openai", &with_key("sk-test"), false, "");
         assert_eq!(
             headers.get("Authorization").map(String::as_str),
             Some("Bearer sk-test")
@@ -484,12 +489,12 @@ mod tests {
 
     #[test]
     fn streaming_requests_ask_for_event_stream() {
-        let headers = build_headers("openai", &with_key("sk-test"), true);
+        let headers = build_headers("openai", &with_key("sk-test"), true, "");
         assert_eq!(
             headers.get("Accept").map(String::as_str),
             Some("text/event-stream")
         );
-        assert!(!build_headers("openai", &with_key("sk-test"), false).contains_key("Accept"));
+        assert!(!build_headers("openai", &with_key("sk-test"), false, "").contains_key("Accept"));
     }
 
     #[test]
@@ -497,7 +502,7 @@ mod tests {
         // anthropic declares no auth descriptor, so it resolves through the
         // claude-format fallback: raw x-api-key. Sending Bearer here would make
         // every Claude-format provider fail authentication.
-        let headers = build_headers("anthropic", &with_key("sk-ant"), false);
+        let headers = build_headers("anthropic", &with_key("sk-ant"), false, "");
         assert_eq!(headers_get(&headers, "x-api-key"), Some("sk-ant"));
         assert!(
             !headers.contains_key("Authorization"),
@@ -535,7 +540,7 @@ mod tests {
             "expected at least one descriptor-less claude provider"
         );
         for provider in claude_providers {
-            let headers = build_headers(provider, &with_key("secret"), false);
+            let headers = build_headers(provider, &with_key("secret"), false, "");
             assert_eq!(
                 headers_get(&headers, "x-api-key"),
                 Some("secret"),
@@ -546,18 +551,18 @@ mod tests {
 
     #[test]
     fn openai_format_providers_keep_bearer_auth() {
-        let headers = build_headers("groq", &with_key("gsk"), false);
+        let headers = build_headers("groq", &with_key("gsk"), false, "");
         assert_eq!(headers_get(&headers, "Authorization"), Some("Bearer gsk"));
         assert!(!headers.contains_key("x-api-key"));
     }
 
     #[test]
     fn gemini_picks_the_branch_matching_the_held_secret() {
-        let key_headers = build_headers("gemini", &with_key("AIza"), false);
+        let key_headers = build_headers("gemini", &with_key("AIza"), false, "");
         assert_eq!(headers_get(&key_headers, "x-goog-api-key"), Some("AIza"));
         assert!(!key_headers.contains_key("Authorization"));
 
-        let token_headers = build_headers("gemini", &with_token("ya29"), false);
+        let token_headers = build_headers("gemini", &with_token("ya29"), false, "");
         assert_eq!(
             token_headers.get("Authorization").map(String::as_str),
             Some("Bearer ya29")
@@ -579,7 +584,7 @@ mod tests {
             access_token: Some("tok".to_owned()),
             ..Credentials::default()
         };
-        let headers = build_headers("anthropic-compatible-x", &both, false);
+        let headers = build_headers("anthropic-compatible-x", &both, false, "");
         assert_eq!(headers_get(&headers, "x-api-key"), Some("sk-key"));
         assert_eq!(
             headers_get(&headers, "anthropic-version"),
@@ -588,7 +593,7 @@ mod tests {
         assert!(!headers.contains_key("Authorization"));
 
         // Token-only falls back to bearer.
-        let headers = build_headers("anthropic-compatible-x", &with_token("tok"), false);
+        let headers = build_headers("anthropic-compatible-x", &with_token("tok"), false, "");
         assert_eq!(headers_get(&headers, "Authorization"), Some("Bearer tok"));
     }
 
@@ -824,6 +829,7 @@ mod tests {
             "deepseek",
             &dispatching_in("sk-ds", nullrouter_providers::Format::Claude),
             false,
+            "",
         );
         assert_eq!(claude.get("x-api-key").map(String::as_str), Some("sk-ds"));
         assert_eq!(claude.get("Authorization"), None);
@@ -837,6 +843,7 @@ mod tests {
             "deepseek",
             &dispatching_in("sk-ds", nullrouter_providers::Format::OpenAi),
             false,
+            "",
         );
         assert_eq!(
             openai.get("Authorization").map(String::as_str),
@@ -863,7 +870,7 @@ mod tests {
         );
         // Its Claude transport's auth applies too, which is what made this provider's
         // Claude endpoint unreachable before: the OpenAI bearer on an x-api-key route.
-        let headers = build_headers("xiaomi-tokenplan", &credentials, false);
+        let headers = build_headers("xiaomi-tokenplan", &credentials, false, "");
         assert_eq!(headers.get("x-api-key").map(String::as_str), Some("tp-key"));
         assert_eq!(headers.get("Authorization"), None);
 
@@ -899,7 +906,7 @@ mod tests {
             build_url("openai", &credentials, 0),
             build_url("openai", &with_key("sk-o"), 0)
         );
-        let headers = build_headers("openai", &credentials, false);
+        let headers = build_headers("openai", &credentials, false, "");
         assert_eq!(
             headers.get("Authorization").map(String::as_str),
             Some("Bearer sk-o")

@@ -9,6 +9,7 @@
 //! machinery stays in one place.
 
 use std::fmt::Write as _;
+use std::time::Duration;
 
 use nullrouter_providers::{Format, registry, target_format};
 use serde_json::{Value, json};
@@ -18,6 +19,7 @@ use crate::credentials::Credentials;
 pub(crate) mod antigravity;
 pub(crate) mod codex;
 pub mod cursor;
+pub(crate) mod deepai;
 pub(crate) mod grok_web;
 pub(crate) mod kiro;
 pub(crate) mod mlai;
@@ -67,17 +69,27 @@ fn now_millis() -> u128 {
 ///
 /// Returns `None` when the body goes out as-is, which is the common case.
 pub(crate) fn envelope(provider: &str, body: &Value, credentials: &Credentials) -> Option<Value> {
+    // The service keys thread capacity and prompt caching off `prompt_cache_key` in the
+    // body, and silently truncates any single message past ~60k tokens. The desktop
+    // app's proxy writes the key from `X-Session-Affinity`; this router talks to the
+    // service directly, so `body_with_affinity` writes it and splits oversized turns.
+    if provider == "deepai-code" {
+        return deepai::body_with_affinity(body);
+    }
     // grok.com takes a payload of its own rather than a chat-completions body, so it replaces the
     // body outright instead of wrapping it.
     if target_format(provider) == Format::MlAi {
-        return Some(mlai::body(
-            mlai::Route::for_model(
-                body.get("model")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ),
-            body,
-        ));
+        let model = body
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let route = mlai::Route::for_model(model);
+        // The model gateway is an ordinary OpenAI endpoint: its body is the client's body, and only
+        // its credential is special.
+        if route == mlai::Route::Chat {
+            return None;
+        }
+        return Some(mlai::body(route, body));
     }
     if target_format(provider) == Format::GrokWeb {
         let messages = body
@@ -214,11 +226,26 @@ pub fn remember_thread(provider: &str, request_body: &Value, backend_uuid: &str,
 pub(crate) fn auth_override(
     provider: &str,
     credentials: &Credentials,
+    model: &str,
 ) -> Option<Vec<(String, String)>> {
     match target_format(provider) {
         // ML.ai's desktop app authenticates with a short-lived device token obtained through its
         // PKCE loopback login, not with a static API key. Resolve it the same way the app does.
+        //
+        // The model gateway is the exception: it takes a run token, which the pipeline mints for the
+        // attempt and stores in `api_key`. Falling back to the device token there would send a
+        // credential the gateway can only reject, so the arm is strict.
         Format::MlAi => {
+            if mlai::Route::for_model(model) == mlai::Route::Chat {
+                let token = credentials
+                    .api_key
+                    .as_deref()
+                    .filter(|token| !token.trim().is_empty())?;
+                return Some(vec![(
+                    "Authorization".to_owned(),
+                    format!("Bearer {token}"),
+                )]);
+            }
             let token = mlai::token(credentials)?;
             Some(vec![(
                 "Authorization".to_owned(),
@@ -294,11 +321,33 @@ pub(crate) fn credential_headers(
     codex::headers(&session, codex::account_id(credentials).as_deref())
 }
 
+/// Headers derived from the request body, applied after [`extra_headers`].
+///
+/// Most providers need nothing here. DeepAI Code pins each conversation with
+/// `X-Session-Affinity` (the app's proxy turns it into `prompt_cache_key` upstream);
+/// without it every OpenCode session shares the process-wide instance id and the
+/// service merges their contexts. The value has to come from the body because that is
+/// where the conversation identity lives — the generic header hooks never see it.
+pub(crate) fn body_headers(provider: &str, body: &Value) -> Vec<(String, String)> {
+    if provider == "deepai-code" {
+        return deepai::session_affinity(body)
+            .map(|affinity| vec![("X-Session-Affinity".to_owned(), affinity)])
+            .unwrap_or_default();
+    }
+    Vec::new()
+}
+
 /// Headers this provider needs beyond the registry's own.
 ///
 /// Applied after `build_headers`, so these win: a provider that needs a specific
 /// `User-Agent` is not served by the generic one.
 pub(crate) fn extra_headers(provider: &str, model: &str, stream: bool) -> Vec<(String, String)> {
+    // DeepAI Code is OpenAI-shaped, so the registry routes it as `openai`; only its identity
+    // headers are bespoke. Keyed off the provider id rather than a format for exactly that
+    // reason — a new format would also oblige the translator to learn it for no gain.
+    if provider == "deepai-code" {
+        return deepai::headers(stream);
+    }
     match target_format(provider) {
         Format::GeminiCli => {
             let transport = registry::transport(provider);
@@ -333,7 +382,8 @@ pub(crate) fn extra_headers(provider: &str, model: &str, stream: bool) -> Vec<(S
         // so one is minted rather than reused across a connection.
         Format::CommandCode => vec![(SESSION_HEADER.to_owned(), session_id())],
         // ML.ai identifies the calling surface and pins its protocol version on every quick route.
-        Format::MlAi => mlai::headers(stream),
+        // Its Accept header belongs to the route, not to the caller's stream preference.
+        Format::MlAi => mlai::headers(mlai::Route::for_model(model)),
         // grok.com needs the browser headers its own front end sends. The credential is a session
         // cookie rather than a bearer token, so it is added by `auth_override` instead of here — this
         // hook has no access to credentials.
@@ -432,17 +482,27 @@ pub(crate) fn url_headers(provider: &str, url: &str) -> Vec<(String, String)> {
 /// Separate from [`url_suffix`] because it is owned rather than static: it comes from the registry.
 pub(crate) fn chat_path(provider: &str, body: &Value) -> Option<String> {
     if target_format(provider) == Format::MlAi {
-        // The envelope has already shaped this body: `complete` is the only route with a
-        // `prefix`. A raw chat request still carries its model id, so accept both shapes.
-        let route = if body.get("prefix").is_some() {
-            mlai::Route::Complete
-        } else {
-            let model = body
-                .get("model")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            mlai::Route::for_model(model)
-        };
+        // `prepare` passes the original request here, so an `mlai-*` model id is authoritative.
+        // A shaped body has no such id (the envelope drops NullRouter's own route prefix), so
+        // fall back to the route-defining fields: only complete carries `prefix`, only
+        // commit-message carries `diff`.
+        let model = body
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let route = model
+            .starts_with("mlai-")
+            .then(|| mlai::Route::for_model(model))
+            .or_else(|| {
+                if body.get("diff").is_some() {
+                    Some(mlai::Route::CommitMessage)
+                } else if body.get("prefix").is_some() {
+                    Some(mlai::Route::Complete)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| mlai::Route::for_model(model));
         return Some(route.path().to_owned());
     }
     if target_format(provider) != Format::Cursor {
@@ -452,6 +512,24 @@ pub(crate) fn chat_path(provider: &str, body: &Value) -> Option<String> {
         return Some(cursor::agent::RUN_PATH.to_owned());
     }
     registry::transport(provider).and_then(|transport| transport.chat_path.clone())
+}
+
+/// A provider-specific request timeout, when the shared registry value is too coarse.
+///
+/// ML.ai's three quick routes have different upstream budgets (8s / 30s / 120s). The generated
+/// registry can only carry one value, so the route's own budget is applied here instead of making
+/// completions wait for the edit route's much longer timeout.
+pub(crate) fn timeout(provider: &str, body: &Value) -> Option<Duration> {
+    if target_format(provider) != Format::MlAi {
+        return None;
+    }
+    let model = body
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    Some(Duration::from_millis(
+        mlai::Route::for_model(model).timeout_ms(),
+    ))
 }
 
 /// A random v4 UUID.
@@ -497,7 +575,9 @@ fn session_id() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{chat_path, envelope, extra_headers, session_id, url_suffix};
+    use super::{
+        auth_override, chat_path, envelope, extra_headers, session_id, timeout, url_suffix,
+    };
     use crate::credentials::Credentials;
     use serde_json::json;
 
@@ -607,6 +687,110 @@ mod tests {
             chat_path("mlai", &shaped).as_deref(),
             Some("/api/ide/complete")
         );
+
+        let request = json!({
+            "model": "mlai-commit-message",
+            "messages": [{ "role": "user", "content": "diff --git a/x b/x" }]
+        });
+        let shaped = envelope("mlai", &request, &Credentials::default()).expect("shaped commit");
+        assert_eq!(
+            chat_path("mlai", &shaped).as_deref(),
+            Some("/api/ide/commit-message")
+        );
+    }
+
+    #[test]
+    fn mlai_route_controls_accept_and_timeout_not_the_client_stream_flag() {
+        let accept = |model: &str, stream: bool| {
+            extra_headers("mlai", model, stream)
+                .into_iter()
+                .find(|(name, _)| name == "Accept")
+                .map(|(_, value)| value)
+        };
+        assert_eq!(
+            accept("mlai-edit", false),
+            Some("text/event-stream".to_owned())
+        );
+        assert_eq!(
+            accept("mlai-complete", true),
+            Some("application/json".to_owned())
+        );
+        assert_eq!(
+            timeout("mlai", &json!({ "model": "mlai-complete" })),
+            Some(std::time::Duration::from_millis(8_000))
+        );
+        assert_eq!(timeout("openai", &json!({ "model": "gpt-5" })), None);
+    }
+
+    #[test]
+    fn mlai_gateway_models_keep_the_clients_body_and_take_the_run_token() {
+        let request = json!({
+            "model": "pixis",
+            "messages": [{ "role": "user", "content": "hello" }]
+        });
+        // The gateway is an OpenAI endpoint: reshaping the body would send ML.ai a schema it does not
+        // read, so the envelope hook must decline it.
+        assert!(envelope("mlai", &request, &Credentials::default()).is_none());
+        assert_eq!(
+            chat_path("mlai", &request).as_deref(),
+            Some("/api/model/v1/chat/completions")
+        );
+        assert_eq!(
+            timeout("mlai", &request),
+            Some(std::time::Duration::from_millis(280_000))
+        );
+        // Its `Accept` is the caller's, like any OpenAI provider.
+        assert!(
+            extra_headers("mlai", "pixis", true)
+                .iter()
+                .all(|(name, _)| name != "Accept")
+        );
+
+        let run_token = Credentials {
+            api_key: Some("mlrun_fresh".to_owned()),
+            ..Credentials::default()
+        };
+        assert_eq!(
+            auth_override("mlai", &run_token, "pixis"),
+            Some(vec![(
+                "Authorization".to_owned(),
+                "Bearer mlrun_fresh".to_owned()
+            )])
+        );
+        // A gateway dispatch without a minted token must not fall back to the device token: the
+        // gateway would reject it, and the request has to fail where the cause is clear.
+        assert!(auth_override("mlai", &Credentials::default(), "pixis").is_none());
+    }
+
+    #[test]
+    fn deepai_code_gets_its_identity_headers_not_the_generic_ones() {
+        let headers = extra_headers("deepai-code", "glm-5.3-flash", true);
+        let has = |name: &str| headers.iter().any(|(key, _)| key == name);
+        assert!(has("X-DeepAI-Code-Theos"));
+        assert!(has("X-DeepAI-Code-Instance"));
+        assert!(has("User-Agent"));
+        // A streaming call asks for SSE rather than inheriting the JSON default.
+        assert!(
+            headers
+                .iter()
+                .any(|(key, value)| key == "Accept" && value == "text/event-stream")
+        );
+        // A non-streaming call flips it back.
+        assert!(
+            extra_headers("deepai-code", "glm-5.3-flash", false)
+                .iter()
+                .any(|(key, value)| key == "Accept" && value == "application/json")
+        );
+    }
+
+    #[test]
+    fn deepai_code_is_plain_openai_otherwise() {
+        // The endpoint is OpenAI-compatible: the body must pass through untouched.
+        let body = json!({ "model": "glm-5.3-flash", "messages": [] });
+        assert!(envelope("deepai-code", &body, &Credentials::default()).is_none());
+        assert!(chat_path("deepai-code", &body).is_none());
+        assert!(timeout("deepai-code", &body).is_none());
+        assert!(auth_override("deepai-code", &Credentials::default(), "glm-5.3-flash").is_none());
     }
 
     #[test]

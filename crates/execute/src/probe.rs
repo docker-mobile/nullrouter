@@ -300,7 +300,7 @@ pub async fn probe_models(
     let url = models_url(base);
 
     let mut request = client.get(&url).timeout(timeout);
-    for (name, value) in crate::credentials::build_headers(provider, credentials, false) {
+    for (name, value) in crate::credentials::build_headers(provider, credentials, false, "") {
         if name.eq_ignore_ascii_case("content-type") {
             continue;
         }

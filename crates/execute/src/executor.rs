@@ -156,15 +156,20 @@ impl PreparedRequest {
 /// Build the request a dispatch will send, without sending it.
 pub fn prepare(request: &ExecuteRequest<'_>) -> PreparedRequest {
     let provider = request.provider;
-    let mut headers = build_headers(provider, request.credentials, request.stream);
-    // Provider-specific headers are applied last, so a provider that needs its own
-    // `User-Agent` or `Accept` is not overridden by the generic one.
     let model = request
         .body
         .get("model")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    let mut headers = build_headers(provider, request.credentials, request.stream, model);
+    // Provider-specific headers are applied last, so a provider that needs its own
+    // `User-Agent` or `Accept` is not overridden by the generic one.
     for (key, value) in bespoke::extra_headers(provider, model, request.stream) {
+        headers.insert(key, value);
+    }
+    // Body-derived headers (DeepAI Code's per-conversation affinity) come last so they
+    // win over the generic ones, and see the client's body before any envelope wrapping.
+    for (key, value) in bespoke::body_headers(provider, request.body) {
         headers.insert(key, value);
     }
     // One provider is not JSON on the wire at all, so its bytes are built here and the JSON body is kept
@@ -307,7 +312,12 @@ impl Executor {
                 .unwrap_or(DEFAULT_CONNECT_TIMEOUT_MS),
         );
         let client = self.client_for(request.credentials);
-        let headers = build_headers(provider, request.credentials, request.stream);
+        let model = request
+            .body
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let headers = build_headers(provider, request.credentials, request.stream, model);
         let payload = serde_json::to_vec(request.body)
             .map_err(|error| ExecuteError::Serialize(error.to_string()))?;
 
@@ -442,7 +452,9 @@ impl Executor {
         );
         let client = self.client_for(request.credentials);
 
-        let mut headers = build_headers(provider, request.credentials, false);
+        // A raw dispatch carries the client's bytes, not a parsed body, so no model id is available to
+        // choose a route-dependent credential; none of the raw-only providers need one.
+        let mut headers = build_headers(provider, request.credentials, false, "");
         // `build_headers` assumes a JSON body. A GET poll sends none at all, and a
         // POST carries whatever the client sent.
         headers.remove("Content-Type");
@@ -494,11 +506,13 @@ impl Executor {
     ) -> Result<ExecuteOutcome, ExecuteError> {
         let provider = request.provider;
         let transport = registry::transport(provider);
-        let timeout = Duration::from_millis(
-            transport
-                .and_then(|transport| transport.timeout_ms)
-                .unwrap_or(DEFAULT_CONNECT_TIMEOUT_MS),
-        );
+        let timeout = bespoke::timeout(provider, request.body).unwrap_or_else(|| {
+            Duration::from_millis(
+                transport
+                    .and_then(|transport| transport.timeout_ms)
+                    .unwrap_or(DEFAULT_CONNECT_TIMEOUT_MS),
+            )
+        });
         let client = self.client_for(request.credentials);
         let prepared = prepare(&request);
         let PreparedRequest {

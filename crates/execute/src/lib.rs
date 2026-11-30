@@ -19,6 +19,7 @@ pub mod bespoke;
 pub mod credentials;
 pub mod errors;
 pub mod executor;
+pub mod mlai_gateway;
 pub mod probe;
 pub mod refresh;
 pub mod stream;
@@ -33,7 +34,8 @@ pub use executor::{
 pub use probe::{ProbeCache, ProbeError, ProbedModel, probe_models};
 pub use refresh::{RefreshCache, RefreshError, Refreshed};
 pub use stream::{
-    ClientFraming, StreamSummary, collapse_stream_to_json, pipe_binary_stream, pipe_stream,
+    ClientFraming, StreamSummary, collapse_stream_to_json, pipe_binary_stream, pipe_json_as_stream,
+    pipe_stream,
 };
 
 /// Provider formats this port can actually execute.
