@@ -6,7 +6,7 @@
 
 use futures_util::StreamExt;
 use nullrouter_providers::Format;
-use nullrouter_translate::sse::{Encoding, Frame, LineBuffer, data_frame, done_frame, event_frame};
+use nullrouter_translate::sse::{Encoding, Frame, data_frame, done_frame, event_frame};
 use nullrouter_translate::{StreamState, translate_response};
 use reqwest::Response;
 use serde_json::{Value, json};
@@ -79,11 +79,13 @@ pub struct StreamSummary {
     pub upstream_thread: Option<String>,
     /// The finished answer as the upstream reported it, for the same reason.
     pub upstream_answer: Option<String>,
-    /// An upstream error that arrived before any content, stated rather than swallowed.
+    /// An upstream-side failure, stated rather than swallowed.
     ///
-    /// Only the binary path sets this. Cursor reports a rejection as a JSON frame inside a protobuf
-    /// stream, so the failure is discovered after the response headers have already said 200 — too late to
-    /// answer with a status code, and a stream that simply stops looks to a client like a truncated answer.
+    /// The binary path sets this for a rejection reported inside its stream — Cursor reports one as a
+    /// JSON frame inside a protobuf stream, so the failure is discovered after the response headers have
+    /// already said 200 — too late to answer with a status code. The text path sets it when the read
+    /// ends abnormally (a total-request timeout or a transport error mid-stream): the frames already
+    /// delivered are a truncated answer, and the summary must say so rather than read as complete.
     pub error: Option<String>,
 }
 
@@ -107,6 +109,148 @@ where
     }
 }
 
+/// Accumulates raw upstream bytes and yields complete lines, lossy-UTF-8 converted.
+///
+/// [`nullrouter_translate::sse::LineBuffer`] reassembles split frames correctly but takes text, so a
+/// multi-byte codepoint (CJK, emoji) split across TCP chunks reached it already mangled: each
+/// orphaned half had been turned into U+FFFD by the per-chunk `from_utf8_lossy`, permanently, in the
+/// client-visible frames and the collapsed JSON. This buffer holds raw bytes and converts a line only
+/// once its terminating `\n` has arrived, so the line's remaining bytes heal a split codepoint. The
+/// partial tail stays buffered until the next chunk; at stream end it is converted as-is, where an
+/// orphaned half becomes U+FFFD because nothing is left to heal it. `\n` is single-byte, so a line
+/// boundary is always a safe split point for UTF-8.
+struct ByteLines {
+    buffer: Vec<u8>,
+}
+
+impl ByteLines {
+    const fn new() -> Self {
+        Self { buffer: Vec::new() }
+    }
+
+    /// Append a raw chunk and return every line it completed.
+    fn push(&mut self, bytes: &[u8]) -> Vec<String> {
+        self.buffer.extend_from_slice(bytes);
+
+        // Find the boundaries first, so the buffer is shifted exactly once rather than per line —
+        // the same shape `LineBuffer::push` is written in.
+        let mut lines = Vec::with_capacity(bytes.iter().filter(|&byte| *byte == b'\n').count());
+        let mut start = 0_usize;
+        while let Some(offset) = self
+            .buffer
+            .get(start..)
+            .and_then(|rest| rest.iter().position(|&byte| byte == b'\n'))
+        {
+            let end = start + offset;
+            lines.push(self.complete_line(start, end));
+            start = end + 1;
+        }
+        if start > 0 {
+            self.buffer.drain(..start);
+        }
+        lines
+    }
+
+    /// Convert one buffered line, stripping a `\r\n` ending.
+    fn complete_line(&self, start: usize, end: usize) -> String {
+        // `\r\n` line endings: the `\r` is dropped by the slice, matching `LineBuffer`. A `\r\n`
+        // split across chunks stays buffered with its line until the `\n` arrives, so the ending is
+        // stripped whatever the chunking.
+        let content_end = if end > start && self.buffer.get(end - 1) == Some(&b'\r') {
+            end - 1
+        } else {
+            end
+        };
+        let line = self.buffer.get(start..content_end).unwrap_or_default();
+        String::from_utf8_lossy(line).into_owned()
+    }
+
+    /// Take whatever remains after the stream ends, if it is not blank.
+    fn flush(&mut self) -> Option<String> {
+        let remainder = std::mem::take(&mut self.buffer);
+        let converted = String::from_utf8_lossy(&remainder);
+        let trimmed = converted.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        }
+    }
+}
+
+/// The finish reason a truncated stream reports, client-visible and in the summary.
+///
+/// Deliberately not one of the upstream-provided reasons: it is synthesized here, for a stream that
+/// ended before upstream said it was finished.
+const TRUNCATED_FINISH_REASON: &str = "error";
+
+/// Why an upstream read ended abnormally — mid-stream, not with a clean close or an upstream
+/// terminator.
+///
+/// The distinction is made here, on the stream error, because the total-request timeout that
+/// `executor.rs` puts on every request (`client.post(&url).timeout(timeout)`) surfaces on a streamed
+/// body as a read error, not as the `ExecuteError::Timeout` a connect/send timeout produces. Without
+/// it, an answer killed mid-stream is indistinguishable from a complete one.
+enum AbnormalEnd {
+    /// The read hit the request's total timeout.
+    Timeout,
+    /// Any other mid-stream failure: connection reset, decode error, premature close.
+    Transport(reqwest::Error),
+}
+
+impl AbnormalEnd {
+    /// Classify one stream error.
+    fn classify(error: reqwest::Error) -> Self {
+        if error.is_timeout() {
+            Self::Timeout
+        } else {
+            Self::Transport(error)
+        }
+    }
+
+    /// The reason, for the summary and the warn log.
+    fn reason(&self) -> String {
+        match self {
+            Self::Timeout => "upstream stream killed by the total request timeout".to_owned(),
+            Self::Transport(error) => format!("upstream stream failed mid-stream: {error}"),
+        }
+    }
+
+    /// The status the truncation frame carries: a gateway timeout for a killed read, a bad gateway
+    /// for any other mid-stream failure.
+    const fn status(&self) -> u16 {
+        match self {
+            Self::Timeout => 504,
+            Self::Transport(_) => 502,
+        }
+    }
+}
+
+/// The terminal frame marking a truncated stream, in the client's format.
+///
+/// The same shapes [`error_stream_body`] gives a stream that *is* an error: an OpenAI-compatible
+/// `error` object for data-framed clients — the shape OpenAI itself streams for mid-stream failures,
+/// which clients surface as an error — and a `response.failed` event for Responses clients, whose
+/// alternative (`response.completed`) would read as a complete answer. No terminator: the caller
+/// still closes the stream with its own [`done_frame`].
+fn truncation_frame(status: u16, reason: &str, framing: ClientFraming) -> String {
+    let body = build_error_body(status, reason);
+    match framing {
+        ClientFraming::Data => data_frame(&body),
+        ClientFraming::ResponsesEvents => {
+            let event = json!({
+                "type": "response.failed",
+                "response": {
+                    "id": "resp_error",
+                    "status": "failed",
+                    "error": body.get("error").cloned().unwrap_or(Value::Null),
+                },
+            });
+            event_frame("response.failed", &event)
+        }
+    }
+}
+
 /// Translate an upstream streaming response into client frames.
 ///
 /// Frames reach `sink` as soon as each upstream chunk is parsed, so the client
@@ -124,19 +268,25 @@ where
 {
     let framing = ClientFraming::for_format(source);
     let encoding = upstream_encoding(target);
-    let mut buffer = LineBuffer::new();
+    let mut buffer = ByteLines::new();
     let mut summary = StreamSummary::default();
     let mut body = response.bytes_stream();
     let mut client_gone = false;
+    // Set when the read ends abnormally — the total-request timeout or a transport error — rather
+    // than with a clean close or an upstream terminator.
+    let mut abnormal_end: Option<AbnormalEnd> = None;
 
     'outer: while let Some(chunk) = body.next().await {
-        let Ok(bytes) = chunk else {
-            // A mid-stream transport error ends the stream; frames already
-            // delivered stay valid.
-            break;
+        let bytes = match chunk {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                // A mid-stream transport error ends the read; frames already
+                // delivered stay valid, but the missing ones are gone for good.
+                abnormal_end = Some(AbnormalEnd::classify(error));
+                break;
+            }
         };
-        let text = String::from_utf8_lossy(&bytes);
-        for line in buffer.push(&text) {
+        for line in buffer.push(&bytes) {
             if emit_line(
                 &line,
                 encoding,
@@ -156,7 +306,9 @@ where
         }
     }
 
-    // A final unterminated line still carries a frame.
+    // A final unterminated line still carries a frame. Its bytes could not be healed by a
+    // terminator that never arrived, so an orphaned codepoint half in it becomes U+FFFD here rather
+    // than mid-stream.
     if !client_gone && let Some(line) = buffer.flush() {
         let _ = emit_line(
             &line,
@@ -172,25 +324,49 @@ where
     }
 
     if !client_gone {
-        // Some upstreams end their stream without ever saying it finished. grok.com just closes the
-        // connection, so the finish reason a client waits for has to be synthesized here — after the
-        // body is drained, and before the client format's own terminal frames.
-        // The chunk comes back already converted into the client's shape: it is synthesized
-        // OpenAI-side, so re-running the upstream translator over it would read an OpenAI chunk as a
-        // grok event and produce nothing.
-        for chunk in nullrouter_translate::finalize_upstream(target, source, state) {
-            collect_text(&chunk, &mut summary);
-            if sink.send(frame_for(&chunk, framing, source)).await.is_err() {
+        if let Some(abnormal) = &abnormal_end {
+            // The read ended abnormally — a total-request timeout among the causes — so everything
+            // delivered above is a truncated answer, and the finalize path must not dress it up as a
+            // complete one. The error frame is the same shape `error_stream_body` uses for a stream
+            // that *is* an error; the caller's own terminal marker (`data: [DONE]`) still closes the
+            // stream below.
+            let reason = abnormal.reason();
+            tracing::warn!(
+                status = abnormal.status(),
+                reason = %reason,
+                "upstream stream ended abnormally; marking the delivered frames truncated"
+            );
+            summary.error = Some(reason.clone());
+            summary.finish_reason = Some(TRUNCATED_FINISH_REASON.to_owned());
+            if sink
+                .send(truncation_frame(abnormal.status(), &reason, framing))
+                .await
+                .is_err()
+            {
                 client_gone = true;
-                break;
+            }
+        } else {
+            // Some upstreams end their stream without ever saying it finished. grok.com just closes the
+            // connection, so the finish reason a client waits for has to be synthesized here — after the
+            // body is drained, and before the client format's own terminal frames.
+            // The chunk comes back already converted into the client's shape: it is synthesized
+            // OpenAI-side, so re-running the upstream translator over it would read an OpenAI chunk as a
+            // grok event and produce nothing.
+            for chunk in nullrouter_translate::finalize_upstream(target, source, state) {
+                collect_text(&chunk, &mut summary);
+                if sink.send(frame_for(&chunk, framing, source)).await.is_err() {
+                    client_gone = true;
+                    break;
+                }
             }
         }
     }
 
-    if !client_gone {
+    if !client_gone && abnormal_end.is_none() {
         // Some client formats need terminal frames of their own: the Responses
         // API must close every open item and emit `response.completed`, or the
-        // client waits forever.
+        // client waits forever. A truncated stream already carries its terminal
+        // marker (`response.failed`), which `response.completed` would contradict.
         for chunk in nullrouter_translate::finalize_response(source, state) {
             if sink.send(frame_for(&chunk, framing, source)).await.is_err() {
                 client_gone = true;
@@ -489,14 +665,17 @@ impl BinaryDecoder {
 /// Drain a binary upstream body, handing decoded OpenAI chunks to `take`.
 ///
 /// Shared with the streaming path in spirit but not in code: this one has no sink and no client format,
-/// because the caller is assembling a single JSON response rather than relaying frames.
+/// because the caller is assembling a single JSON response rather than relaying frames. Returns why the
+/// read ended abnormally, so the caller can mark the collapsed answer truncated instead of complete; a
+/// clean close or a terminator the decoder itself acknowledged is not abnormal.
 async fn collapse_binary_body<B, C, F>(
     body: &mut B,
     target: Format,
     model: &str,
     state: &mut StreamState,
     take: &mut F,
-) where
+) -> Option<AbnormalEnd>
+where
     B: futures_util::Stream<Item = reqwest::Result<C>> + Unpin,
     C: AsRef<[u8]>,
     F: FnMut(Vec<Value>),
@@ -510,7 +689,17 @@ async fn collapse_binary_body<B, C, F>(
     let mut pending: Vec<u8> = Vec::new();
 
     while let Some(chunk) = body.next().await {
-        let Ok(bytes) = chunk else { break };
+        let bytes = match chunk {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                // The read died mid-stream: whatever was decoded above is a
+                // truncated answer. The decoder's own finish still closes the
+                // open items it has, and the caller marks the result truncated.
+                let abnormal = AbnormalEnd::classify(error);
+                take(decoder.finish());
+                return Some(abnormal);
+            }
+        };
         pending.extend_from_slice(bytes.as_ref());
         let step = decoder.consume(&mut pending);
         take(step.chunks);
@@ -519,6 +708,7 @@ async fn collapse_binary_body<B, C, F>(
         }
     }
     take(decoder.finish());
+    None
 }
 
 /// Whether stream consumption should continue.
@@ -675,8 +865,11 @@ pub async fn collapse_stream_to_json(
     state: &mut StreamState,
 ) -> Value {
     let encoding = upstream_encoding(target);
-    let mut buffer = LineBuffer::new();
+    let mut buffer = ByteLines::new();
     let mut body = response.bytes_stream();
+    // Set when the read ends abnormally rather than with a clean close or an upstream terminator:
+    // the collapsed answer is truncated, and must not read as a complete one.
+    let mut abnormal_end: Option<AbnormalEnd> = None;
 
     let mut text = String::new();
     let mut reasoning = String::new();
@@ -721,12 +914,19 @@ pub async fn collapse_stream_to_json(
     if matches!(target, Format::Cursor | Format::Kiro) {
         // A binary upstream has no lines to parse. Its frames are decoded to OpenAI chunks directly, so
         // they are taken as they are rather than run through a translator that has no arm for this format.
-        collapse_binary_body(&mut body, target, model, state, &mut take).await;
+        abnormal_end = collapse_binary_body(&mut body, target, model, state, &mut take).await;
     } else {
         while let Some(chunk) = body.next().await {
-            let Ok(bytes) = chunk else { break };
-            let decoded = String::from_utf8_lossy(&bytes);
-            for line in buffer.push(&decoded) {
+            let bytes = match chunk {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    // The read died mid-stream: whatever was collapsed above
+                    // is a truncated answer.
+                    abnormal_end = Some(AbnormalEnd::classify(error));
+                    break;
+                }
+            };
+            for line in buffer.push(&bytes) {
                 if let Some(Frame::Data(payload)) =
                     nullrouter_translate::sse::parse_line(&line, encoding)
                 {
@@ -743,6 +943,17 @@ pub async fn collapse_stream_to_json(
         }
     }
 
+    if let Some(abnormal) = &abnormal_end {
+        // The read died mid-stream: the answer assembled above is truncated, and the log must say
+        // so rather than leave it reading as a complete one.
+        let reason = abnormal.reason();
+        tracing::warn!(
+            status = abnormal.status(),
+            reason = %reason,
+            "upstream stream ended abnormally; the collapsed answer is truncated"
+        );
+    }
+
     let mut message = json!({ "role": "assistant", "content": text });
     if let Some(object) = message.as_object_mut() {
         if !reasoning.is_empty() {
@@ -753,13 +964,22 @@ pub async fn collapse_stream_to_json(
         }
     }
 
-    let resolved_finish = finish_reason.unwrap_or_else(|| {
-        if tool_calls.is_empty() {
-            "stop".to_owned()
-        } else {
-            "tool_calls".to_owned()
-        }
-    });
+    // An upstream that stated a finish reason before the read died had finished the content — only
+    // trailing frames were lost, so its reason stays honest. One that never got there never finished:
+    // a synthesized "stop" would present the truncation as a complete answer.
+    let resolved_finish = if abnormal_end.is_some() {
+        finish_reason
+            .clone()
+            .unwrap_or_else(|| TRUNCATED_FINISH_REASON.to_owned())
+    } else {
+        finish_reason.unwrap_or_else(|| {
+            if tool_calls.is_empty() {
+                "stop".to_owned()
+            } else {
+                "tool_calls".to_owned()
+            }
+        })
+    };
 
     let mut envelope = json!({
         "id": format!("chatcmpl-{}", state.message_id.clone().unwrap_or_default()),
@@ -844,9 +1064,15 @@ pub fn error_stream_body(status: u16, message: &str, source: Format) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ClientFraming, error_stream_body, frame_for, merge_tool_calls, upstream_encoding};
+    use super::{
+        ByteLines, ClientFraming, TRUNCATED_FINISH_REASON, collapse_stream_to_json,
+        error_stream_body, frame_for, merge_tool_calls, pipe_stream, truncation_frame,
+        upstream_encoding,
+    };
     use nullrouter_providers::Format;
-    use nullrouter_translate::sse::Encoding;
+    use nullrouter_translate::StreamState;
+    use nullrouter_translate::sse::{Encoding, Frame, parse_line};
+    use nullrouter_translate::state::Clock;
     use serde_json::{Value, json};
 
     #[test]
@@ -964,5 +1190,270 @@ mod tests {
             ],
         );
         assert_eq!(accumulated.len(), 2);
+    }
+
+    #[test]
+    fn a_codepoint_split_across_chunks_round_trips_intact() {
+        // U3: the per-chunk `from_utf8_lossy` this buffer replaced turned each orphaned half of a
+        // multi-byte codepoint into U+FFFD, permanently, whenever TCP split one across chunks. Bytes
+        // are held until the line completes, so every byte split — mid-codepoint ones included —
+        // must decode to the same line. The three- and four-byte codepoints cover CJK and emoji.
+        let line = "data: {\"t\":\"世→界 emoji 🌍\"}\n";
+        let bytes = line.as_bytes();
+        for split in 1..bytes.len() {
+            let mut buffer = ByteLines::new();
+            let mut lines = buffer.push(bytes.get(..split).unwrap_or_default());
+            lines.extend(buffer.push(bytes.get(split..).unwrap_or_default()));
+            assert_eq!(
+                lines.len(),
+                1,
+                "split at byte {split} changed the line count"
+            );
+            assert_eq!(
+                lines
+                    .first()
+                    .and_then(|line| parse_line(line, Encoding::Sse)),
+                Some(Frame::Data(json!({ "t": "世→界 emoji 🌍" }))),
+                "split at byte {split} corrupted the codepoints"
+            );
+        }
+    }
+
+    #[test]
+    fn a_partial_tail_stays_buffered_until_the_line_completes() {
+        // The orphaned half of a split codepoint has nothing to heal it until the rest of the line
+        // arrives: it must stay buffered as raw bytes, not become a replacement character the moment
+        // the chunk that carried it ends. At stream end an unterminated tail is converted as-is — its
+        // bytes could not be healed by a terminator that never arrived.
+        let mut buffer = ByteLines::new();
+        assert!(
+            buffer.push("data: {\"t\":\"世界\"".as_bytes()).is_empty(),
+            "the line is not terminated yet"
+        );
+
+        let lines = buffer.push(b"}\ndata: [DONE]\n");
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            lines
+                .first()
+                .and_then(|line| parse_line(line, Encoding::Sse)),
+            Some(Frame::Data(json!({ "t": "世界" }))),
+        );
+
+        let mut tail = ByteLines::new();
+        assert!(tail.push(b"data: [DO").is_empty());
+        assert_eq!(tail.flush().as_deref(), Some("data: [DO"));
+        assert_eq!(tail.flush(), None, "a blank tail flushes to nothing");
+    }
+
+    /// A loopback server that answers one SSE request, then either holds the connection open (a
+    /// client total-request timeout fires while the body is still being read — the exact kill
+    /// `executor.rs` `.timeout(timeout)` produces) or closes it cleanly (EOF ends the read).
+    ///
+    /// Hand-rolled like `tests/mock_upstream.rs`, but here: the abnormal read must be a real
+    /// `reqwest::Error`, and `reqwest::Error` has no public constructor, so a stream error cannot be
+    /// fabricated without the client's own machinery.
+    fn stalled_sse_server(hold: bool, body: &[u8]) -> std::net::SocketAddr {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("loopback bind");
+        let addr = listener.local_addr().expect("local addr");
+        let body = body.to_vec();
+        std::thread::spawn(move || {
+            use std::io::{Read as _, Write as _};
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            // Consume the request head before answering: closing a socket with unread inbound data
+            // sends RST, which would mask a clean close as a transport error.
+            let mut head = Vec::new();
+            let mut scratch = [0_u8; 512];
+            while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                match stream.read(&mut scratch) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => head.extend_from_slice(scratch.get(..read).unwrap_or_default()),
+                }
+            }
+            let headers =
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            if stream.write_all(headers).is_err() || stream.write_all(&body).is_err() {
+                return;
+            }
+            let _ = stream.flush();
+            if hold {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+            // Dropping the stream closes it cleanly: EOF ends the read, no error.
+        });
+        addr
+    }
+
+    async fn response_for(addr: std::net::SocketAddr, timeout_ms: u64) -> reqwest::Response {
+        reqwest::Client::new()
+            .get(format!("http://{addr}/"))
+            .timeout(std::time::Duration::from_millis(timeout_ms))
+            .send()
+            .await
+            .expect("connected")
+    }
+
+    #[tokio::test]
+    async fn a_timeout_killed_stream_reads_as_truncated_not_complete() {
+        // U4: the total-request timeout that `executor.rs` puts on every request kills the read
+        // mid-body, and the stream used to close with a synthesized finish — a truncated answer
+        // indistinguishable from a complete one. The truncation must be stated: an error frame in
+        // the client stream, an error finish reason in the summary, and the reason in the log.
+        let addr = stalled_sse_server(
+            true,
+            b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\n",
+        );
+        let response = response_for(addr, 250).await;
+        let mut state = StreamState::new(Clock::System);
+        let mut frames = Vec::new();
+        let summary = pipe_stream(
+            response,
+            Format::OpenAi,
+            Format::OpenAi,
+            &mut state,
+            |frame| {
+                frames.push(frame);
+                Ok(())
+            },
+        )
+        .await;
+
+        assert_eq!(
+            summary.finish_reason.as_deref(),
+            Some(TRUNCATED_FINISH_REASON)
+        );
+        let reason = summary.error.as_deref().expect("truncation is stated");
+        assert!(reason.contains("timeout"), "got {reason}");
+
+        // The partial frame got through, then the error frame, then the terminator.
+        assert_eq!(frames.len(), 3, "got {frames:?}");
+        assert!(
+            frames
+                .first()
+                .is_some_and(|frame| frame.contains("partial")),
+            "the delivered frames stay: got {frames:?}"
+        );
+        assert!(
+            frames
+                .get(1)
+                .is_some_and(|frame| frame.starts_with("data: {\"error\"")),
+            "the terminal marker is an error frame, not a finish: got {frames:?}"
+        );
+        assert_eq!(frames.get(2).map(String::as_str), Some("data: [DONE]\n\n"));
+    }
+
+    #[tokio::test]
+    async fn a_clean_close_never_reads_as_truncated() {
+        // The control for the fix: an upstream that ends its body without ever saying it finished
+        // (grok.com just closes) is a complete answer, not a truncated one — no error frame, no
+        // error finish reason, and the synthesized finish machinery still runs.
+        let addr = stalled_sse_server(
+            false,
+            b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"full\"}}]}\n\n",
+        );
+        let response = response_for(addr, 5_000).await;
+        let mut state = StreamState::new(Clock::System);
+        let mut frames = Vec::new();
+        let summary = pipe_stream(
+            response,
+            Format::OpenAi,
+            Format::OpenAi,
+            &mut state,
+            |frame| {
+                frames.push(frame);
+                Ok(())
+            },
+        )
+        .await;
+
+        assert!(summary.error.is_none(), "got {:?}", summary.error);
+        assert_ne!(
+            summary.finish_reason.as_deref(),
+            Some(TRUNCATED_FINISH_REASON)
+        );
+        assert!(
+            frames
+                .iter()
+                .all(|frame| !frame.starts_with("data: {\"error\"")),
+            "got {frames:?}"
+        );
+        assert_eq!(frames.last().map(String::as_str), Some("data: [DONE]\n\n"));
+    }
+
+    #[tokio::test]
+    async fn a_collapsed_answer_from_a_killed_stream_carries_an_error_finish() {
+        // The collapse path has the same lie: a stream killed mid-body used to close with the
+        // synthesized "stop". The envelope must say the answer is truncated, and the partial
+        // answer is still delivered inside it.
+        let addr = stalled_sse_server(
+            true,
+            b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\n",
+        );
+        let response = response_for(addr, 250).await;
+        let mut state = StreamState::new(Clock::System);
+        let value =
+            collapse_stream_to_json(response, Format::OpenAi, "test-model", &mut state).await;
+
+        assert_eq!(
+            value
+                .pointer("/choices/0/finish_reason")
+                .and_then(Value::as_str),
+            Some(TRUNCATED_FINISH_REASON)
+        );
+        assert_eq!(
+            value
+                .pointer("/choices/0/message/content")
+                .and_then(Value::as_str),
+            Some("partial"),
+            "the partial answer is still delivered"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_finish_stated_before_the_kill_stays_in_a_collapsed_answer() {
+        // An upstream that stated its finish reason before the read died had finished the content:
+        // only trailing frames were lost, so the scraped reason stays and the truncation must not
+        // turn a complete answer into an error.
+        let addr = stalled_sse_server(
+            true,
+            b"data: {\"choices\":[{\"index\":0,\"finish_reason\":\"stop\"}]}\n\n",
+        );
+        let response = response_for(addr, 250).await;
+        let mut state = StreamState::new(Clock::System);
+        let value =
+            collapse_stream_to_json(response, Format::OpenAi, "test-model", &mut state).await;
+
+        assert_eq!(
+            value
+                .pointer("/choices/0/finish_reason")
+                .and_then(Value::as_str),
+            Some("stop")
+        );
+    }
+
+    #[test]
+    fn a_truncation_frame_is_distinguishable_from_a_finish() {
+        // The terminal marker a truncated stream gets, in both client shapes: an OpenAI error object
+        // — the shape OpenAI itself streams for mid-stream failures, which clients surface as an
+        // error — and a `response.failed` event, whose alternative (`response.completed`) would read
+        // as a complete answer. No terminator: the caller adds its own `data: [DONE]`.
+        let data = truncation_frame(504, "killed by the timeout", ClientFraming::Data);
+        assert!(data.starts_with("data: {\"error\""), "got {data}");
+        assert!(data.contains("killed by the timeout"), "got {data}");
+        assert!(!data.contains("[DONE]"), "got {data}");
+
+        let responses =
+            truncation_frame(504, "killed by the timeout", ClientFraming::ResponsesEvents);
+        assert!(
+            responses.starts_with("event: response.failed"),
+            "got {responses}"
+        );
+        assert!(
+            responses.contains("killed by the timeout"),
+            "got {responses}"
+        );
+        assert!(!responses.contains("[DONE]"), "got {responses}");
     }
 }
