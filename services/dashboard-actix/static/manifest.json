@@ -1,0 +1,19 @@
+{
+  "name": "nullrouter",
+  "short_name": "nullrouter",
+  "description": "Self-hosted AI model router and gateway.",
+  "id": "/dashboard",
+  "start_url": "/dashboard",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "oklch(100% 0 0)",
+  "theme_color": "oklch(100% 0 0)",
+  "icons": [
+    {
+      "src": "/assets/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

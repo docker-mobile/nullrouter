@@ -60,6 +60,11 @@ pub fn configure_dashboard(service: &mut ServiceConfig, config: DashboardConfig)
         .route("/dashboard", web::get().to(dashboard))
         .route("/dashboard/{path:.*}", web::get().to(dashboard))
         .route("/favicon.svg", web::get().to(favicon_asset))
+        // PWA entry points: the manifest and the service worker live at the site
+        // root because a worker's scope is derived from its URL -- served from
+        // /assets/ it could not cover /dashboard.
+        .route("/manifest.json", web::get().to(manifest_asset))
+        .route("/sw.js", web::get().to(sw_asset))
         .route("/pkg/{path:.*}", web::get().to(pkg_asset))
         .route("/providers/{path:.*}", web::get().to(provider_asset))
         .route("/assets/{path:.*}", web::get().to(generic_asset))
@@ -235,6 +240,21 @@ async fn favicon_asset(config: web::Data<DashboardConfig>) -> actix_web::Result<
     static_asset(config.path("assets/favicon.svg"))
 }
 
+/// The spec recommends the manifest be served as `application/manifest+json`;
+/// the `.json` extension alone would yield `application/json` from `mime_guess`,
+/// which installability checks in some browsers refuse.
+async fn manifest_asset(config: web::Data<DashboardConfig>) -> actix_web::Result<impl Responder> {
+    Ok(NamedFile::open(config.path("manifest.json"))?
+        .use_last_modified(true)
+        .customize()
+        .insert_header((header::CONTENT_TYPE, "application/manifest+json"))
+        .insert_header((header::CACHE_CONTROL, PUBLIC_ASSET_CACHE_CONTROL)))
+}
+
+async fn sw_asset(config: web::Data<DashboardConfig>) -> actix_web::Result<impl Responder> {
+    static_asset(config.path("sw.js"))
+}
+
 fn static_asset(file: PathBuf) -> actix_web::Result<impl Responder> {
     Ok(NamedFile::open(file)?
         .use_last_modified(true)
@@ -267,6 +287,15 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
   <link rel="stylesheet" href="/assets/dashboard/app.css">
   <link rel="stylesheet" href="/assets/dashboard.css">
   <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.json">
+  <meta name="theme-color" content="oklch(100% 0 0)">
+  <script>
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", function () {
+        navigator.serviceWorker.register("/sw.js").catch(function () {});
+      });
+    }
+  </script>
   <script>
     (function () {
       var dark;
