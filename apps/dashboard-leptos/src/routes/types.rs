@@ -184,6 +184,12 @@ pub struct LoginDenied {
 
 #[derive(Debug, Serialize)]
 pub struct LoginBody<'a> {
+    /// The account to sign in as.
+    ///
+    /// Optional on the wire because an install with no accounts still signs in with the shared
+    /// password alone; once an account exists the auth service refuses a credential without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<&'a str>,
     pub password: &'a str,
 }
 

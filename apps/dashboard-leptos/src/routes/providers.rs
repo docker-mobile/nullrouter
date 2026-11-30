@@ -1,6 +1,6 @@
 //! The provider catalogue, and one page per provider that adds connections to it.
 //!
-//! Two routes live here. The index is a searchable grid over all 117 registry entries plus every
+//! Two routes live here. The index is a searchable grid over all 122 registry entries plus every
 //! provider a connection already exists for, and each tile links to a detail page. The detail page is
 //! one route with a path parameter rather than 117 generated routes: what differs between providers is
 //! data in the registry -- whether a key is needed, which header carries it, whether the transport is

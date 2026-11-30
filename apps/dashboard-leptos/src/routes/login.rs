@@ -30,6 +30,7 @@ const AFTER_LOGIN: &str = "/dashboard";
 #[component]
 pub fn Login() -> impl IntoView {
     let navigate = use_navigate();
+    let (username, set_username) = signal(String::new());
     let (password, set_password) = signal(String::new());
     let (error, set_error) = signal(None::<String>);
     let (busy, set_busy) = signal(false);
@@ -57,9 +58,10 @@ pub fn Login() -> impl IntoView {
             set_error.set(None);
 
             let secret = password.get();
+            let account = username.get();
             let navigate = navigate.clone();
             leptos::task::spawn_local(async move {
-                match sign_in(&secret).await {
+                match sign_in(&account, &secret).await {
                     Ok(()) => navigate(AFTER_LOGIN, NavigateOptions::default()),
                     Err(message) => set_error.set(Some(message)),
                 }
@@ -119,6 +121,18 @@ pub fn Login() -> impl IntoView {
                             // `<h1>` saying "Password" above a field labelled "Password" read as a
                             // duplicate rather than as structure.
                             <h1 class="text-sm font-medium">{password_label}</h1>
+                            // The account name. Shown even though a shared-password install leaves
+                            // it empty: once an account exists the auth service refuses a
+                            // password-only credential, and a field that appears only sometimes is
+                            // harder to explain than one that is simply optional.
+                            <Field label=t!("login.username")>
+                                <Input
+                                    input_type="text"
+                                    autocomplete="username"
+                                    value=Signal::derive(move || username.get())
+                                    on_input=Callback::new(move |next| set_username.set(next))
+                                />
+                            </Field>
                             <Field label=field_label>
                                 <Input
                                     input_type="password"
@@ -170,8 +184,13 @@ async fn already_signed_in() -> bool {
 ///
 /// The refusal itself carries the reason -- a wrong password, a lockout -- so the body is read rather
 /// than folded into a bare status, and the server's own wording is preferred over a generic one.
-async fn sign_in(password: &str) -> Result<(), String> {
-    let body = encode(&LoginBody { password }).map_err(|error| error.message().to_owned())?;
+async fn sign_in(username: &str, password: &str) -> Result<(), String> {
+    let account = username.trim();
+    let body = encode(&LoginBody {
+        username: (!account.is_empty()).then_some(account),
+        password,
+    })
+    .map_err(|error| error.message().to_owned())?;
 
     let response = request_detailed(Method::Post, "/api/auth/login", Some(&body))
         .await
