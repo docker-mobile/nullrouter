@@ -1,6 +1,11 @@
 use actix_web::{App, HttpServer, web};
 use nullrouter_runtime::{DEFAULT_HOST, DEFAULT_PORT, Runtime, app_config, configure};
 
+/// A chat completion forwarded by the API service can carry a multi-megabyte
+/// conversation. Actix's default 2 MiB `web::Bytes` limit rejects it with a bare
+/// 413 before the request ever reaches the provider.
+const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024 * 1024;
+
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
     nullrouter_logship::install("nullrouter-runtime");
@@ -12,6 +17,7 @@ async fn main() -> std::io::Result<()> {
 
     HttpServer::new(move || {
         App::new()
+            .app_data(web::PayloadConfig::new(MAX_REQUEST_BODY_BYTES))
             // Previously only registered by the tests, which left `/health`
             // returning 500 in the real binary.
             .app_data(web::Data::new(app_config()))

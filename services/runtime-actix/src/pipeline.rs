@@ -20,8 +20,8 @@ use actix_web::http::StatusCode;
 use nullrouter_execute::errors::{format_provider_error, parse_upstream_error};
 use nullrouter_execute::{
     Credentials, ExecuteRequest, Executor, ProbeCache, RefreshCache, build_error_body,
-    check_fallback_error, collapse_stream_to_json, is_executor_supported, pipe_stream,
-    unsupported_executor_message,
+    check_fallback_error, collapse_stream_to_json, is_executor_supported, pipe_json_as_stream,
+    pipe_stream, unsupported_executor_message,
 };
 use nullrouter_providers::{Format, ServiceKind, model, target_format};
 use nullrouter_pxpipe::TokenSaver;
@@ -1347,9 +1347,21 @@ impl Runtime {
             }
         }
 
-        // Fall back to prefix inference, as upstream does for bare aliases.
+        // A configured connection that serves this bare model wins over prefix
+        // inference: the owner's own wiring is the stronger signal, and it keeps a
+        // bare id like `deepseek-v4.1-flash` on the connection that actually holds
+        // credentials instead of the prefix heuristic's aggregator guess.
+        let bare = context
+            .connections
+            .iter()
+            .find(|connection| connection.enabled_models.contains(&parsed.model))
+            .map(|connection| model::ModelTarget {
+                provider: connection.provider.clone(),
+                model: parsed.model.clone(),
+            })
+            .unwrap_or_else(|| model::infer_target(&parsed.model));
         ResolvedTargets {
-            targets: vec![model::infer_target(&parsed.model)],
+            targets: vec![bare],
             strategy: ComboStrategy::Fallback,
             tuning: fusion::FusionTuning::default(),
         }
@@ -1392,17 +1404,18 @@ impl Runtime {
         credentials.runtime_format = Some(dispatch);
 
         let url = nullrouter_execute::credentials::build_url(provider, &credentials, 0)?;
-        let headers = nullrouter_execute::credentials::build_headers(provider, &credentials, false)
-            .into_iter()
-            .map(|(name, value)| {
-                let shown = if crate::inspector::is_secret_header(&name) {
-                    crate::inspector::redact(&value)
-                } else {
-                    value
-                };
-                (name, shown)
-            })
-            .collect();
+        let headers =
+            nullrouter_execute::credentials::build_headers(provider, &credentials, false, model)
+                .into_iter()
+                .map(|(name, value)| {
+                    let shown = if crate::inspector::is_secret_header(&name) {
+                        crate::inspector::redact(&value)
+                    } else {
+                        value
+                    };
+                    (name, shown)
+                })
+                .collect();
         Some(crate::inspector::InspectorWire { url, headers })
     }
 
@@ -1469,7 +1482,15 @@ impl Runtime {
             &target.model,
             context.source_format,
         );
-        let target_format = if direct.is_some() {
+        // ML.ai has two protocols on one connection. Its IDE quick routes speak their own JSON and
+        // SSE shapes on the account's device token, but the models people chat with are served by an
+        // ordinary OpenAI gateway that takes a per-task run token. Treating that gateway as OpenAI is
+        // what keeps the body untranslated and the response a normal completion.
+        let mlai_gateway =
+            nullrouter_execute::mlai_gateway::is_chat_model(&target.provider, &target.model);
+        let target_format = if mlai_gateway {
+            Format::OpenAi
+        } else if direct.is_some() {
             context.source_format
         } else {
             target_format(&target.provider)
@@ -1478,7 +1499,23 @@ impl Runtime {
         // already look. `attempt` owns a clone for the duration of the call.
         let mut credentials = credentials.clone();
         credentials.runtime_format = direct.map(|_| context.source_format);
-        let credentials = &credentials;
+        // A gateway attempt runs on a run token, which no connection stores: it is minted against the
+        // device token the connection does hold, and renewed whenever ML.ai ends a run early. A mint
+        // failure is this connection's failure, not another account's, so it answers instead of
+        // retrying the pool.
+        if mlai_gateway {
+            match mlai_run_token(&credentials).await {
+                Ok(token) => credentials.api_key = Some(token),
+                Err(message) => {
+                    return Attempt::Responded(self.fail(
+                        context,
+                        target,
+                        StatusCode::BAD_GATEWAY,
+                        &message,
+                    ));
+                }
+            }
+        }
         // A provider that only streams is called with stream=true regardless of
         // what the client asked for; the response is collapsed if needed.
         let provider_forces_stream =
@@ -1513,15 +1550,52 @@ impl Runtime {
             .await;
         let dispatch_body = dispatch_body.as_ref().unwrap_or(&translated.body);
 
-        let outcome = self
-            .executor
-            .execute(ExecuteRequest {
-                provider: &target.provider,
-                body: dispatch_body,
-                stream: upstream_stream,
-                credentials,
-            })
-            .await;
+        // A run ends when its budget or wall clock runs out, which is before the token's own
+        // `expires`: the gateway then answers 401 while the cached token still looks fresh. One
+        // renewal per attempt covers that, and a second 401 becomes a normal upstream error instead of
+        // a loop.
+        let mut renewed = false;
+        let outcome = loop {
+            let outcome = self
+                .executor
+                .execute(ExecuteRequest {
+                    provider: &target.provider,
+                    body: dispatch_body,
+                    stream: upstream_stream,
+                    credentials: &credentials,
+                })
+                .await;
+            let expired = match &outcome {
+                Ok(outcome) => {
+                    matches!(outcome.status().as_u16(), 401 | 403) && !outcome.is_success()
+                }
+                Err(_) => false,
+            };
+            if !(mlai_gateway && !renewed && expired) {
+                break outcome;
+            }
+            renewed = true;
+            tracing::info!(
+                provider = %target.provider,
+                model = %target.model,
+                "ML.ai ended the run; minting a fresh run token and retrying once"
+            );
+            nullrouter_execute::mlai_gateway::invalidate(&credentials);
+            match mlai_run_token(&credentials).await {
+                Ok(token) => credentials.api_key = Some(token),
+                Err(message) => {
+                    tracing::warn!(
+                        provider = %target.provider,
+                        error = %message,
+                        "could not renew the ML.ai run token"
+                    );
+                    break outcome;
+                }
+            }
+        };
+        // Every renewal happened above; the rest of the attempt only reads the credential that is now
+        // on record for this dispatch.
+        let credentials = &credentials;
 
         let outcome = match outcome {
             Ok(outcome) => outcome,
@@ -1645,6 +1719,10 @@ impl Runtime {
         // UTF-8 split on newlines — which corrupts binary frames and finds boundaries that are not there.
         let binary_upstream = nullrouter_execute::bespoke::is_binary_protocol(&target.provider);
         let stream_model = target.model.clone();
+        // ML.ai's complete and commit-message routes answer with one JSON document even when the
+        // client asked for a stream. Check the content type before the response is moved so those
+        // replies can take the whole-body framing path instead of the SSE line parser.
+        let json_upstream = !outcome.is_event_stream();
 
         actix_web::rt::spawn(async move {
             let summary = if binary_upstream {
@@ -1653,6 +1731,15 @@ impl Runtime {
                     target_format,
                     source_format,
                     &stream_model,
+                    &mut state,
+                    ChannelSink { sender },
+                )
+                .await
+            } else if target_format == Format::MlAi && json_upstream {
+                pipe_json_as_stream(
+                    outcome.response,
+                    target_format,
+                    source_format,
                     &mut state,
                     ChannelSink { sender },
                 )
@@ -2076,6 +2163,16 @@ enum Attempt {
         cooldown_ms: u64,
         backoff_level: Option<u32>,
     },
+}
+
+/// Mint the run token an ML.ai gateway attempt needs, flattened to the message a caller can show.
+///
+/// The token itself never travels further than the request headers: an error string here describes
+/// why minting failed (no device token, unlinked folder, refusal), never a credential.
+async fn mlai_run_token(credentials: &Credentials) -> Result<String, String> {
+    nullrouter_execute::mlai_gateway::run_token(credentials)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
