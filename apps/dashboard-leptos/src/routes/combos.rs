@@ -10,7 +10,8 @@
 //! not accept) while the uniqueness rule, which needs the stored set, stays where it belongs.
 //!
 //! Each card also carries a per-combo strategy override: how that combo picks among its own models
-//! (`fallback`, `round-robin`, `fusion`). The overrides live on the settings projection
+//! (one of the fifteen strategies the runtime parses; the select offers the full list). The overrides
+//! live on the settings projection
 //! (`GET /api/settings`, `comboStrategies`), not on the combo record itself, so the page reads them
 //! as a satellite and saves through `PUT /api/settings` — the store replaces the whole map
 //! whenever the key is present, which makes the write a read-modify-write of that one map.
@@ -483,10 +484,43 @@ fn ModelChips(models: Vec<String>) -> impl IntoView {
     .into_any()
 }
 
-/// The three strategies a combo can pick among its own models, on the wire.
+/// Wire spellings of the first three strategies; [`strategy_options`] lists all fifteen.
 const STRATEGY_FALLBACK: &str = "fallback";
 const STRATEGY_ROUND_ROBIN: &str = "round-robin";
 const STRATEGY_FUSION: &str = "fusion";
+
+/// The full option list the per-combo strategy select offers: the unset choice first
+/// (empty value, "follow the router-wide default"), then one entry per `ComboStrategy`
+/// spelling the runtime parses, in `as_str` order. The four entries the panel shipped
+/// with keep their localized labels; the rest are plain literals because the locale
+/// catalogue lives outside this crate's write scope (`UI-API.md`), and should become
+/// `t!("…")` keys when that tree is open.
+fn strategy_options() -> Vec<(String, String)> {
+    vec![
+        (String::new(), t!("combos.strategy_default")),
+        (STRATEGY_FALLBACK.to_owned(), t!("combos.strategy_fallback")),
+        (
+            STRATEGY_ROUND_ROBIN.to_owned(),
+            t!("combos.strategy_round_robin"),
+        ),
+        (STRATEGY_FUSION.to_owned(), t!("combos.strategy_fusion")),
+        ("weighted".to_owned(), "Weighted".to_owned()),
+        ("random".to_owned(), "Random".to_owned()),
+        ("strict-random".to_owned(), "Strict random".to_owned()),
+        ("p2c".to_owned(), "P2C".to_owned()),
+        ("cost-optimized".to_owned(), "Cost optimized".to_owned()),
+        (
+            "context-optimized".to_owned(),
+            "Context optimized".to_owned(),
+        ),
+        ("quota-share".to_owned(), "Quota share".to_owned()),
+        ("auto".to_owned(), "Auto".to_owned()),
+        ("capacity".to_owned(), "Capacity".to_owned()),
+        ("reset-aware".to_owned(), "Reset aware".to_owned()),
+        ("reset-window".to_owned(), "Reset window".to_owned()),
+        ("lkgp".to_owned(), "Last known good".to_owned()),
+    ]
+}
 
 /// Set or prune one combo's entry in the overrides map.
 ///
@@ -595,17 +629,7 @@ fn StrategyControl(
             .and_then(|override_entry| override_entry.fallback_strategy.clone())
             .unwrap_or_default()
     });
-    let options = Signal::derive(|| {
-        vec![
-            (String::new(), t!("combos.strategy_default")),
-            (STRATEGY_FALLBACK.to_owned(), t!("combos.strategy_fallback")),
-            (
-                STRATEGY_ROUND_ROBIN.to_owned(),
-                t!("combos.strategy_round_robin"),
-            ),
-            (STRATEGY_FUSION.to_owned(), t!("combos.strategy_fusion")),
-        ]
-    });
+    let options = Signal::derive(strategy_options);
 
     let apply = move |next: String| {
         if save.get().is_saving() {
@@ -693,6 +717,7 @@ fn StrategyControl(
 mod tests {
     use super::{
         ComboStrategiesPatch, ComboStrategiesView, StrategyOverride, apply_override, parse_models,
+        strategy_options,
     };
     use crate::api::{decode, encode};
     use std::collections::BTreeMap;
@@ -832,5 +857,38 @@ mod tests {
         .expect("encodable");
         let view = decode::<ComboStrategiesView>(&encoded).expect("decodable");
         assert_eq!(view.combo_strategies, overrides);
+    }
+
+    #[test]
+    fn the_select_offers_one_option_per_runtime_strategy() {
+        // The runtime's `ComboStrategy::as_str` spellings, pasted as the expected set: the
+        // select must offer the unset choice plus one option per spelling, in `as_str` order.
+        const RUNTIME_SPELLINGS: [&str; 15] = [
+            "fallback",
+            "round-robin",
+            "fusion",
+            "weighted",
+            "random",
+            "strict-random",
+            "p2c",
+            "cost-optimized",
+            "context-optimized",
+            "quota-share",
+            "auto",
+            "capacity",
+            "reset-aware",
+            "reset-window",
+            "lkgp",
+        ];
+        let options = strategy_options();
+        assert_eq!(options.len(), RUNTIME_SPELLINGS.len() + 1);
+        let values: Vec<&str> = options.iter().map(|(value, _)| value.as_str()).collect();
+        let mut expected = vec![""];
+        expected.extend_from_slice(&RUNTIME_SPELLINGS);
+        assert_eq!(values, expected);
+        // Labels are prose, not machine-consumed: only their presence is pinned here.
+        for (value, label) in &options {
+            assert!(!label.is_empty(), "empty label for {value:?}");
+        }
     }
 }
