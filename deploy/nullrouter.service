@@ -18,6 +18,11 @@ WorkingDirectory=/root/nullrouter
 Environment=NULLROUTER_ENV=production
 # systemd does not read ~/.profile, so the rust toolchain path is explicit.
 Environment=PATH=/root/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+# Session secrets and other per-boot credentials live in this git-invisible file
+# (0600): NULLROUTER_AUTH_SESSION_SECRET is required in production so session
+# tokens survive a restart, and the shared-password hash can be added here if the
+# managed-user path is ever empty.
+EnvironmentFile=/root/nullrouter-data/auth.env
 # Provider keys, dashboard accounts and usage history live here. Outside the
 # worktree on purpose: a git clean/checkout/branch switch can never delete or
 # roll back live state, and the tracked template in the repo can never carry
