@@ -361,7 +361,7 @@ fn CloudflareCard(
             </CardHeader>
 
             <CardContent class="space-y-3">
-                <dl class="space-y-2.5 text-sm">
+                <dl class="space-y-2.5 divide-y divide-border/70 text-sm">
                     <DetailFlag label=t!("tunnel.installed") on=installed />
                     <DetailFlag label=t!("tunnel.running") on=running />
                     <Detail label=t!("tunnel.restarts") value=restarts />
@@ -515,7 +515,7 @@ fn TailscaleCard(
             </CardHeader>
 
             <CardContent class="space-y-3">
-                <dl class="space-y-2.5 text-sm">
+                <dl class="space-y-2.5 divide-y divide-border/70 text-sm">
                     <DetailFlag label=t!("tunnel.installed") on=installed />
                     <DetailFlag label=t!("tunnel.daemon_running") on=daemon_running />
                     <DetailFlag label=t!("tunnel.logged_in") on=logged_in />
@@ -903,7 +903,7 @@ fn OperationsCard(data: Operations) -> impl IntoView {
                                         {detail
                                             .map(|path| {
                                                 view! {
-                                                    <span class="max-w-56 truncate text-muted-foreground/80">
+                                                    <span class="max-w-56 truncate text-muted-foreground">
                                                         {path}
                                                     </span>
                                                 }

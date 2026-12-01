@@ -502,16 +502,16 @@ fn StatsBody(data: PxpipeStats) -> impl IntoView {
                             <TableHeaderCell class="text-right">
                                 {t!("pxpipe.col_saved")}
                             </TableHeaderCell>
-                            <TableHeaderCell class="text-right">
+                            <TableHeaderCell class="hidden text-right md:table-cell">
                                 {t!("pxpipe.col_saved_pct")}
                             </TableHeaderCell>
                             <TableHeaderCell class="text-right">
                                 {t!("pxpipe.col_images")}
                             </TableHeaderCell>
-                            <TableHeaderCell class="text-right">
+                            <TableHeaderCell class="hidden text-right md:table-cell">
                                 {t!("pxpipe.col_total_ms")}
                             </TableHeaderCell>
-                            <TableHeaderCell class="text-right">
+                            <TableHeaderCell class="hidden text-right md:table-cell">
                                 {t!("pxpipe.col_avg_ms")}
                             </TableHeaderCell>
                         </tr>
@@ -530,12 +530,12 @@ fn StatsBody(data: PxpipeStats) -> impl IntoView {
                                         <NumberCell value=totals.tokens_before_est />
                                         <NumberCell value=totals.tokens_after_est />
                                         <NumberCell value=totals.tokens_saved_est />
-                                        <TableCell class="text-right font-mono text-xs tabular-nums">
+                                        <TableCell class="text-right font-mono text-xs tabular-nums hidden md:table-cell">
                                             {percent(totals.saved_pct)}
                                         </TableCell>
                                         <NumberCell value=totals.images_generated />
-                                        <NumberCell value=totals.compression_time_ms />
-                                        <NumberCell value=totals.avg_compression_ms />
+                                        <NumberCell value=totals.compression_time_ms class="hidden md:table-cell" />
+                                        <NumberCell value=totals.avg_compression_ms class="hidden md:table-cell" />
                                     </TableRow>
                                 }
                             })
@@ -551,11 +551,16 @@ fn StatsBody(data: PxpipeStats) -> impl IntoView {
 }
 
 /// One right-aligned figure. A named component so the twelve numeric cells cannot drift apart in
-/// alignment or in whether they are monospaced.
+/// alignment or in whether they are monospaced. `class` extends a cell (responsive visibility)
+/// without re-declaring the shared alignment.
 #[component]
-fn NumberCell(value: u64) -> impl IntoView {
+fn NumberCell(value: u64, #[prop(optional, into)] class: Option<String>) -> impl IntoView {
+    let class = format!(
+        "text-right font-mono text-xs tabular-nums {}",
+        class.unwrap_or_default(),
+    );
     view! {
-        <TableCell class="text-right font-mono text-xs tabular-nums">{value.to_string()}</TableCell>
+        <TableCell class=class>{value.to_string()}</TableCell>
     }
 }
 
@@ -581,8 +586,8 @@ fn Timeline(days: Vec<DayTotals>) -> impl IntoView {
 
     view! {
         <div class="space-y-2">
-            <p class="text-xs text-muted-foreground">{summary}</p>
-            <div class="flex flex-wrap gap-1">
+            <p class="text-xs text-muted-foreground">{summary.clone()}</p>
+            <div class="flex flex-wrap gap-1" role="img" aria-label=summary>
                 {days
                     .into_iter()
                     .map(|day| {
