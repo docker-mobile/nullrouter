@@ -227,6 +227,48 @@ const REAUTH_COOLDOWN_MS: u64 = 60 * 60 * 1000;
 /// report one (an older state service, say).
 const DEFAULT_COMBO_STICKY_LIMIT: u32 = 1;
 
+/// The marker a request carries when a fallback moved it to another connection.
+///
+/// Fixed text, no settings and no generation: the new account has none of the prompt
+/// cache the previous one built, and this is the one line that says so.
+const CONTEXT_RELAY_SYSTEM_MESSAGE: &str =
+    "Conversation continued by a backup provider: prior responses may be from a different model.";
+
+/// Put [`CONTEXT_RELAY_SYSTEM_MESSAGE`] at the head of a translated request.
+///
+/// A body without a `messages` array is left untouched. Claude targets keep their
+/// instructions in a top-level `system` block list and reject a system-role message,
+/// so there the marker is appended to `system` instead of prepended to `messages`.
+fn inject_context_relay(body: &mut Value) {
+    let Some(object) = body.as_object_mut() else {
+        return;
+    };
+    if !object.get("messages").is_some_and(Value::is_array) {
+        return;
+    }
+    match object.get_mut("system") {
+        Some(Value::Array(blocks)) => {
+            blocks.push(json!({ "type": "text", "text": CONTEXT_RELAY_SYSTEM_MESSAGE }));
+            return;
+        }
+        Some(Value::String(existing)) => {
+            *existing = if existing.is_empty() {
+                CONTEXT_RELAY_SYSTEM_MESSAGE.to_owned()
+            } else {
+                format!("{existing}\n\n{CONTEXT_RELAY_SYSTEM_MESSAGE}")
+            };
+            return;
+        }
+        _ => {}
+    }
+    if let Some(messages) = object.get_mut("messages").and_then(Value::as_array_mut) {
+        messages.insert(
+            0,
+            json!({ "role": "system", "content": CONTEXT_RELAY_SYSTEM_MESSAGE }),
+        );
+    }
+}
+
 /// One inbound chat-style request.
 #[derive(Debug)]
 pub(crate) struct ChatContext<'a> {
@@ -247,6 +289,12 @@ pub(crate) struct ChatContext<'a> {
     /// attempt: a combo can attempt several models, and the answer cannot change
     /// between them.
     pub pxpipe: Option<PxpipeSettings>,
+    /// Whether this request allows the context-relay marker when a fallback lands on
+    /// another connection.
+    ///
+    /// An inbound `x-9r-context-relay: off` turns it off; absent or any other value
+    /// leaves it on.
+    pub context_relay: bool,
 }
 
 /// The PXPIPE settings that govern one request.
@@ -644,8 +692,14 @@ impl Runtime {
             );
         };
 
+        // The connection the request last dispatched to, carried across models: a
+        // fallback that reaches a different connection is what the relay marker marks.
+        let mut previous_connection: Option<String> = None;
         for target in leading {
-            match self.execute_for_target(&context, target).await {
+            match self
+                .execute_for_target(&context, target, &mut previous_connection)
+                .await
+            {
                 TargetOutcome::Responded(response) => return response,
                 TargetOutcome::Failed { .. } => {}
             }
@@ -654,7 +708,10 @@ impl Runtime {
         // fall back to, so its own error is reported rather than a synthesised
         // one. A single-model request takes this path too, which is why its
         // failure keeps its real status and message.
-        match self.execute_for_target(&context, last).await {
+        match self
+            .execute_for_target(&context, last, &mut previous_connection)
+            .await
+        {
             TargetOutcome::Responded(response) | TargetOutcome::Failed { response } => response,
         }
     }
@@ -706,7 +763,7 @@ impl Runtime {
                             .find(|target| Self::target_label(target) == answer.model)
                     })
                     .unwrap_or(first);
-                match self.execute_for_target(context, only).await {
+                match self.execute_for_target(context, only, &mut None).await {
                     TargetOutcome::Responded(response) | TargetOutcome::Failed { response } => {
                         response
                     }
@@ -723,8 +780,12 @@ impl Runtime {
                     source_format: context.source_format,
                     requested_model: context.requested_model.clone(),
                     pxpipe: context.pxpipe,
+                    context_relay: context.context_relay,
                 };
-                match self.execute_for_target(&judge_context, first).await {
+                match self
+                    .execute_for_target(&judge_context, first, &mut None)
+                    .await
+                {
                     TargetOutcome::Responded(response) | TargetOutcome::Failed { response } => {
                         response
                     }
@@ -885,10 +946,15 @@ impl Runtime {
     }
 
     /// Run one resolved target through account selection and execution.
+    ///
+    /// `previous_connection` is the connection the request last dispatched to. Updated
+    /// here so the next attempt — another account for this model, or the next model in
+    /// the combo — can tell whether the request changed hands.
     async fn execute_for_target(
         &self,
         context: &ChatContext<'_>,
         target: &model::ModelTarget,
+        previous_connection: &mut Option<String>,
     ) -> TargetOutcome {
         // A provider whose protocol needs a bespoke executor is refused with an
         // explicit message rather than a wrong answer. Inside a combo it is worth
@@ -953,7 +1019,15 @@ impl Runtime {
                 }
             };
 
-            match self.attempt(context, target, &credentials).await {
+            let changed_connection = previous_connection
+                .as_deref()
+                .is_some_and(|previous| previous != credentials.connection_id);
+            *previous_connection = Some(credentials.connection_id.clone());
+
+            match self
+                .attempt(context, target, &credentials, changed_connection)
+                .await
+            {
                 Attempt::Responded(response) => return TargetOutcome::Responded(response),
                 Attempt::Retryable {
                     status,
@@ -1511,12 +1585,16 @@ impl Runtime {
     }
 
     /// One account attempt.
+    ///
+    /// `changed_connection` is set when this attempt runs on a different connection than
+    /// the request's previous dispatch, which is the only case the relay marker applies.
     #[allow(clippy::too_many_lines)]
     async fn attempt(
         &self,
         context: &ChatContext<'_>,
         target: &model::ModelTarget,
         credentials: &Credentials,
+        changed_connection: bool,
     ) -> Attempt {
         // An access token near its expiry is exchanged before the call rather than
         // after a 401: the refresh token was stored and never used, so an OAuth
@@ -1585,7 +1663,7 @@ impl Runtime {
         // long completions.
         let ceiling = nullrouter_providers::max_output(&target.provider, &target.model);
 
-        let translated = translate_request(
+        let mut translated = translate_request(
             RequestRoute {
                 source: context.source_format,
                 target: target_format,
@@ -1596,6 +1674,12 @@ impl Runtime {
             upstream_stream,
             ceiling,
         );
+        // Injected into the translated body, after every other reshaping and before
+        // PXPIPE: it is the account that changed, so the marker belongs in what this
+        // account's provider receives.
+        if context.context_relay && changed_connection {
+            inject_context_relay(&mut translated.body);
+        }
 
         // PXPIPE, the last saver before dispatch: bulky Claude-format context is
         // rendered to dense images, which bill by pixel rather than by token.
@@ -2296,6 +2380,92 @@ mod coalesce_tests {
             coalesce_frames(&mut batch).as_ref(),
             b"data: {\"text\":\"a\\n\\nb\"}\n\n"
         );
+    }
+}
+
+#[cfg(test)]
+mod relay_tests {
+    use super::{CONTEXT_RELAY_SYSTEM_MESSAGE, inject_context_relay};
+    use serde_json::{Value, json};
+
+    fn messages(body: &Value) -> &Vec<Value> {
+        body.get("messages")
+            .and_then(Value::as_array)
+            .expect("messages array")
+    }
+
+    #[test]
+    fn an_openai_body_gets_one_system_message_at_its_head() {
+        let mut body =
+            json!({ "model": "gpt-5", "messages": [{ "role": "user", "content": "ping" }] });
+
+        inject_context_relay(&mut body);
+
+        let messages = messages(&body);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(
+            messages.first().and_then(|message| message.get("role")),
+            Some(&json!("system"))
+        );
+        assert_eq!(
+            messages.first().and_then(|message| message.get("content")),
+            Some(&json!(CONTEXT_RELAY_SYSTEM_MESSAGE))
+        );
+        assert_eq!(
+            messages.get(1).and_then(|message| message.get("content")),
+            Some(&json!("ping"))
+        );
+    }
+
+    #[test]
+    fn a_claude_body_keeps_its_system_blocks_and_gains_the_marker() {
+        // Anthropic rejects a system-role message, so the marker has to land in `system`.
+        let mut body = json!({
+            "model": "claude-sonnet-4",
+            "system": [{ "type": "text", "text": "be brief" }],
+            "messages": [{ "role": "user", "content": "ping" }],
+        });
+
+        inject_context_relay(&mut body);
+
+        assert_eq!(messages(&body).len(), 1);
+        let blocks = body
+            .get("system")
+            .and_then(Value::as_array)
+            .expect("system blocks");
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(
+            blocks.first().and_then(|block| block.get("text")),
+            Some(&json!("be brief"))
+        );
+        assert_eq!(
+            blocks.get(1).and_then(|block| block.get("text")),
+            Some(&json!(CONTEXT_RELAY_SYSTEM_MESSAGE))
+        );
+    }
+
+    #[test]
+    fn a_string_system_prompt_keeps_its_text_and_gains_the_marker() {
+        let mut body = json!({
+            "system": "be brief",
+            "messages": [{ "role": "user", "content": "ping" }],
+        });
+
+        inject_context_relay(&mut body);
+
+        assert_eq!(
+            body.get("system").and_then(Value::as_str),
+            Some(format!("be brief\n\n{CONTEXT_RELAY_SYSTEM_MESSAGE}").as_str())
+        );
+    }
+    #[test]
+    fn a_body_without_a_messages_array_is_untouched() {
+        let mut body = json!({ "contents": [{ "parts": [{ "text": "ping" }] }] });
+        let untouched = body.clone();
+
+        inject_context_relay(&mut body);
+
+        assert_eq!(body, untouched);
     }
 }
 

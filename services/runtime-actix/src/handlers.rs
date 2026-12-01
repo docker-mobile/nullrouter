@@ -136,6 +136,7 @@ pub(crate) async fn gemini_generation(
             requested_model: model,
             // Read inside `execute_chat`, once per request.
             pxpipe: None,
+            context_relay: !context_relay_off(&request),
         })
         .await)
 }
@@ -317,6 +318,15 @@ fn preferred_connection(request: &HttpRequest) -> Option<&str> {
         .or_else(|| header_str(request, video::LEGACY_CONNECTION_HEADER))
 }
 
+/// Whether this request turned the context-relay marker off.
+///
+/// Only the exact `off` disables it, so an unrecognised value leaves the default in
+/// place rather than silently guessing. The `x-9r-` spelling is the legacy wire name
+/// clients still send.
+fn context_relay_off(request: &HttpRequest) -> bool {
+    header_str(request, "x-9r-context-relay").is_some_and(|value| value.eq_ignore_ascii_case("off"))
+}
+
 /// A request header as a string, when present and valid UTF-8.
 fn header_str<'a>(request: &'a HttpRequest, name: &str) -> Option<&'a str> {
     request
@@ -392,6 +402,7 @@ async fn chat_entrypoint(
             source_format,
             requested_model: model,
             pxpipe: None,
+            context_relay: !context_relay_off(request),
         })
         .await)
 }
@@ -464,6 +475,7 @@ async fn passthrough_entrypoint(
             requested_model,
             // Passthrough sends the client's own bytes; nothing reshapes them.
             pxpipe: None,
+            context_relay: !context_relay_off(request),
         })
         .await)
 }

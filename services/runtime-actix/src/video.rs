@@ -273,6 +273,7 @@ impl Runtime {
             // A video call sends bytes through untouched, and its body is not a
             // Claude message list; there is nothing for the token saver to image.
             pxpipe: None,
+            context_relay: false,
             requested_model: if model.is_empty() {
                 target.provider.clone()
             } else {
