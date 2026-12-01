@@ -45,7 +45,7 @@ NullRouter covers 12 of OmniRoute's 19 public strategies plus 9Router's `capacit
 | `reset-window` (also `weekly-reset`, `reset-window-order`) | Connections whose quota reset lands inside the request horizon |
 | `lkgp` | Sticks to the model the combo last led with while its signal stays healthy |
 
-The seven not yet ported — `random`, `strict-random`, `context-relay`, `context-optimized`, `cache-optimized`, `headroom`, `pipeline` — read as `fallback` today; the mapping is documented at `ComboStrategy::from_settings`.
+Four not yet ported — `context-relay`, `cache-optimized`, `headroom`, `pipeline` — read as `fallback` today; the mapping is documented at `ComboStrategy::from_settings`. `random`, `strict-random` and `context-optimized` landed as real arms (15 of the reference's 22 public strategies), and Context Relay marks account rotation in the request path (`services/runtime-actix/src/pipeline.rs`, `x-9r-context-relay: off` disables it per request).
 
 ---
 
