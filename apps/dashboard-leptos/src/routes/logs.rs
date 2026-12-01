@@ -104,6 +104,9 @@ pub fn Logs() -> impl IntoView {
     let (paused, set_paused) = signal(false);
     let (level, set_level) = signal(LogLevel::default());
     let (autoscroll, set_autoscroll) = signal(true);
+    // True once the stream has applied a frame to the screen. The spinner means "nothing has arrived
+    // yet"; once a frame is through, an empty view is the filter's doing, not a missing feed.
+    let (has_frame, set_has_frame) = signal(false);
     let viewport = NodeRef::<leptos::html::Div>::new();
     let toasts = use_toasts();
 
@@ -121,6 +124,7 @@ pub fn Logs() -> impl IntoView {
                 if paused.get_untracked() {
                     return;
                 }
+                set_has_frame.set(true);
                 let incoming = if frame.lines.is_empty() {
                     frame.logs
                 } else {
@@ -188,7 +192,7 @@ pub fn Logs() -> impl IntoView {
 
         <PageBody>
             <Card>
-                <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
+                <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
                     <div class="flex items-center gap-1 text-xs text-muted-foreground">
                         <span class="font-mono">{move || format_count(visible.get().len())}</span>
                         <span>{t!("logs.lines")}</span>
@@ -257,19 +261,35 @@ pub fn Logs() -> impl IntoView {
                         />
                     </div>
                 </div>
-                <div node_ref=viewport class="min-h-[20rem] max-h-[65dvh] overflow-y-auto bg-muted/20 px-4 py-3">
+                <div
+                    node_ref=viewport
+                    class="flex min-h-[20rem] max-h-[65dvh] flex-col overflow-y-auto bg-muted/20 px-4 py-3"
+                >
                     {move || {
                         let current = visible.get();
                         if current.is_empty() {
-                            view! {
-                                <div class="grid h-full min-h-[18rem] place-items-center">
-                                    <div class="flex items-center gap-2 text-sm text-muted-foreground">
-                                        <Spinner />
-                                        <span>{waiting.clone()}</span>
+                            if has_frame.get() {
+                                // A muted line, not the spinner: the feed is delivering, so an empty
+                                // view is the filter's doing. Same voice and size as the waiting line.
+                                view! {
+                                    <div class="grid flex-1 place-items-center">
+                                        <p class="text-sm text-muted-foreground">
+                                            "No lines match this filter."
+                                        </p>
                                     </div>
-                                </div>
+                                }
+                                    .into_any()
+                            } else {
+                                view! {
+                                    <div class="grid flex-1 place-items-center">
+                                        <div class="flex items-center gap-2 text-sm text-muted-foreground">
+                                            <Spinner />
+                                            <span>{waiting.clone()}</span>
+                                        </div>
+                                    </div>
+                                }
+                                    .into_any()
                             }
-                                .into_any()
                         } else {
                             view! {
                                 <div class="space-y-0.5 font-mono text-xs leading-relaxed">
