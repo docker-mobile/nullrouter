@@ -56,7 +56,8 @@ struct SelectionResponse {
     last_error_code: Option<u16>,
 }
 
-/// Routing inputs owned by state: combos, connections, and routing settings.
+/// Routing inputs owned by state: combos, connections, routing settings, and the model
+/// ids held back per provider alias.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RoutingContext {
@@ -74,6 +75,12 @@ pub(crate) struct RoutingContext {
     /// its configured default.
     #[serde(default)]
     pub signals: BTreeMap<String, ModelSignal>,
+    /// Model ids held back per provider alias, hidden from client catalogs.
+    ///
+    /// Older state services do not send this field; the empty map hides nothing, which
+    /// keeps `/v1/models` complete for a state service that predates it.
+    #[serde(default)]
+    pub disabled_models: BTreeMap<String, Vec<String>>,
 }
 
 /// A combo: one name fronting several models.

@@ -1066,7 +1066,9 @@ impl Runtime {
     ///
     /// Backed by the registry, the caller's configured connections, and — for a compatible
     /// provider with no configured model list — the provider's own `/models`, so `/v1/models`
-    /// reflects what is actually reachable.
+    /// reflects what is actually reachable. Model ids held back in state travel with the
+    /// input, so a hidden model never reaches a client catalog; the dashboard's own
+    /// management surface reads the disabled list directly and is unaffected.
     ///
     /// `probe: false` is for a request carrying another router's probe header: answering from
     /// configuration alone is what stops two routers pointed at each other from probing back
@@ -1107,6 +1109,10 @@ impl Runtime {
                     kind: combo.kind.clone(),
                 })
                 .collect(),
+            // Held-back ids ride with the input: the builder drops rows whose model id
+            // is in this set, so a model an operator disabled never reaches `/v1/models`
+            // or its `/api/v1` mirror.
+            disabled_models: context.disabled_models.clone(),
             ..nullrouter_providers::ModelsListInput::default()
         };
         let rows = nullrouter_providers::build_models_list(&input, kinds);

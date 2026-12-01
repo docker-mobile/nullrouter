@@ -762,7 +762,8 @@ fn model_signals(snapshot: &crate::store::StateSnapshot) -> BTreeMap<String, ser
     projected
 }
 
-/// Routing inputs for the runtime: combos, active connections, routing settings.
+/// Routing inputs for the runtime: combos, active connections, routing settings, and the
+/// model ids held back per provider alias.
 ///
 /// The hottest read in the system — the runtime asks for it on the request path — so it takes the
 /// state lock once and projects out what it needs. It used to call three accessors that each
@@ -830,6 +831,10 @@ async fn routing_context(store: web::Data<StateStore>) -> HttpResponse {
                 "comboStrategies": settings.combo_strategies,
             },
             "signals": model_signals(snapshot),
+            // Held-back model ids per provider alias, so the runtime can keep a hidden
+            // model out of the client catalogs. The dashboard's own management surface
+            // reads `/api/models/disabled` directly and is unaffected by this projection.
+            "disabledModels": snapshot.disabled_models.clone(),
         })
     }) else {
         return internal_error();

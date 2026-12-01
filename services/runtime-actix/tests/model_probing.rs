@@ -217,6 +217,35 @@ async fn state_service(provider_base: &str, enabled_models: Vec<&str>) -> Record
     .await
 }
 
+/// A state service reporting one compatible connection and a held-back model set.
+async fn state_service_holding_back(enabled_models: Vec<&str>, disabled: Value) -> Recorder {
+    let routing = json!({
+        "combos": [],
+        "connections": [{
+            "provider": NODE_ID,
+            "prefix": PREFIX,
+            "enabledModels": enabled_models,
+        }],
+        "settings": {},
+        "disabledModels": disabled,
+    });
+    Recorder::start(vec![
+        (
+            "/internal/v1/keys/gate",
+            (
+                200,
+                r#"{"requireApiKey":false,"valid":false,"active":false}"#.to_owned(),
+            ),
+        ),
+        ("/internal/v1/routing-context", (200, routing.to_string())),
+        (
+            "/internal/v1/probe-targets",
+            (200, json!({ "targets": [] }).to_string()),
+        ),
+    ])
+    .await
+}
+
 async fn models(state_addr: &str) -> TestResult<(StatusCode, Value)> {
     let app = test::init_service(
         App::new()
@@ -607,6 +636,63 @@ async fn an_unreachable_provider_does_not_hang_the_route() -> TestResult {
         started.elapsed() < std::time::Duration::from_secs(5),
         "the route took {:?} on an unreachable provider",
         started.elapsed()
+    );
+    Ok(())
+}
+
+#[actix_web::test]
+async fn a_disabled_model_is_hidden_from_the_catalog() -> TestResult {
+    // The operator held one model back: the connection still serves it, but clients
+    // must not see it in the catalog.
+    let state = state_service_holding_back(
+        vec!["owner-chose-this", "held-back-model"],
+        json!({ "myllm": ["held-back-model"] }),
+    )
+    .await;
+
+    let (_, body) = models(&state.addr_string()).await?;
+    let listed = ids(&body);
+    assert!(
+        !listed.contains(&format!("{PREFIX}/held-back-model")),
+        "a disabled model leaked into /v1/models: {listed:?}"
+    );
+    assert!(
+        listed.contains(&format!("{PREFIX}/owner-chose-this")),
+        "the enabled model is missing: {listed:?}"
+    );
+    Ok(())
+}
+
+#[actix_web::test]
+async fn an_enabled_model_passes_the_disabled_set() -> TestResult {
+    // A held-back set that does not name the model must not hide it.
+    let state = state_service_holding_back(
+        vec!["owner-chose-this", "also-this"],
+        json!({ "myllm": ["some-other-model"] }),
+    )
+    .await;
+
+    let (_, body) = models(&state.addr_string()).await?;
+    let listed = ids(&body);
+    assert!(
+        listed.contains(&format!("{PREFIX}/owner-chose-this"))
+            && listed.contains(&format!("{PREFIX}/also-this")),
+        "an unrelated disabled set hid enabled models: {listed:?}"
+    );
+    Ok(())
+}
+
+#[actix_web::test]
+async fn an_empty_disabled_set_hides_nothing() -> TestResult {
+    // Nothing held back: every configured model stays visible.
+    let state = state_service_holding_back(vec!["owner-chose-this", "also-this"], json!({})).await;
+
+    let (_, body) = models(&state.addr_string()).await?;
+    let listed = ids(&body);
+    assert!(
+        listed.contains(&format!("{PREFIX}/owner-chose-this"))
+            && listed.contains(&format!("{PREFIX}/also-this")),
+        "an empty disabled set hid models: {listed:?}"
     );
     Ok(())
 }
