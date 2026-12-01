@@ -834,7 +834,10 @@ static PRICING_JSON: &str = include_str!("../data/pricing.json");
 
 /// One model's pricing rates, all in $/1M tokens.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "pricing.json carries all five rates; blended_per_1m reads two"
+)]
 pub struct ModelPricing {
     #[serde(default)]
     input: f64,

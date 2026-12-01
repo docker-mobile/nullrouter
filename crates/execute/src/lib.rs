@@ -42,7 +42,6 @@ pub use stream::{
 ///
 /// Every format the port has an executor for. All of them, now that the six bespoke protocols are ported.
 /// Cursor plain-text turns go to `AgentService`; tool conversations stay on `ChatService`.
-/// Kiro's integrity gate re-prompts at most once on a truncated or malformed final.
 ///
 /// `ollama`, `gemini-cli`, and `commandcode` are included. None of them needs a
 /// distinct executor: what they need is an envelope, a per-request header, or a URL

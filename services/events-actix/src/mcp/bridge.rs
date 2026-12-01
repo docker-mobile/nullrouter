@@ -111,26 +111,8 @@ impl Listener {
         self.frames.recv().await
     }
 
-    /// Mutable access to the frame channel, for a caller polling it inside its own stream.
-    #[allow(dead_code)]
-    pub(crate) const fn frames_mut(&mut self) -> &mut mpsc::Receiver<String> {
-        &mut self.frames
-    }
-
-    /// Which plugin this listener is attached to.
-    #[allow(dead_code)]
-    pub(crate) const fn plugin(&self) -> &'static str {
-        self.plugin
-    }
-
-    /// The bridge this listener came from, so a caller can detach on its own schedule.
-    #[allow(dead_code)]
-    pub(crate) fn bridge(&self) -> Bridge {
-        self.bridge.clone()
-    }
-
     /// This listener's id, needed to detach it.
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "tests pin listener-id distinctness")]
     pub(crate) const fn id(&self) -> u64 {
         self.id
     }
@@ -143,7 +125,7 @@ impl Listener {
 
 impl Bridge {
     /// Whether a child is currently running for this plugin.
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "tests pin the child spawn/reap lifecycle")]
     pub(crate) async fn is_running(&self, plugin: &str) -> bool {
         self.sessions.lock().await.contains_key(plugin)
     }
