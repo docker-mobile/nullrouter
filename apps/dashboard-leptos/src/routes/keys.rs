@@ -13,7 +13,9 @@ use crate::t;
 use crate::ui::use_toasts;
 
 use crate::api::{Hydrate, Save, decode, encode, load, post, put, submit};
-use crate::routes::types::{ApiKeyRow, CreateKeyBody, CreatedKey, KeysList, UpdateKeyBody};
+use crate::routes::types::{
+    ApiKeyRow, CreateKeyBody, CreatedKey, KeysList, UpdateKeyBody, timestamp_label,
+};
 use crate::routes::{
     Alert, AlertDescription, AlertTitle, AlertVariant, Badge, BadgeVariant, Button, ButtonSize,
     ButtonVariant, Card, CardContent, CardHeader, CardTitle, Dialog, DialogContent,
@@ -127,7 +129,7 @@ pub fn Keys() -> impl IntoView {
                     .map(|secret| {
                         let value = secret.clone();
                         view! {
-                            <Card class="border-success/40">
+                            <Card class="nr-panel-enter border-success/40">
                                 <CardHeader>
                                     <CardTitle class="flex items-center gap-1.5 text-success">
                                         <Icon name=IconName::Check class="size-4" />
@@ -463,6 +465,10 @@ fn KeyRow(
             .collect_view();
         view! { <div class="flex flex-wrap items-center gap-1">{badges}</div> }.into_any()
     });
+    // The raw store value is the cell's title; the cell itself reads as the same relative age the
+    // users page shows, because `unix-ms:…` is a wire encoding, not something to put on screen.
+    let created_title = row.created_at.clone();
+    let created_label = timestamp_label(&row.created_at);
 
     view! {
         <TableRow>
@@ -477,8 +483,11 @@ fn KeyRow(
             </TableCell>
             <TableCell>{limits_cell}</TableCell>
             <TableCell>
-                <span class="whitespace-nowrap font-mono text-xs text-muted-foreground">
-                    {row.created_at}
+                <span
+                    class="whitespace-nowrap font-mono text-xs text-muted-foreground"
+                    title=created_title
+                >
+                    {created_label}
                 </span>
             </TableCell>
             <TableCell class="text-right">

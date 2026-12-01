@@ -471,7 +471,7 @@ fn PoolCard(row: PoolRow, reload: impl Fn() + Copy + 'static + Send + Sync) -> i
                     .map(|message| view! { <ErrorNote message=message /> })}
 
                 {move || test_feedback.get().map(|feedback| view! {
-                    <p class="font-mono text-xs text-muted-foreground">{feedback}</p>
+                    <p class="nr-panel-enter font-mono text-xs text-muted-foreground">{feedback}</p>
                 })}
 
                 // Named before the delete is attempted: the store refuses while anything is bound,

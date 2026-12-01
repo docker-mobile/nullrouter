@@ -40,6 +40,7 @@ use crate::routes::{
     Panel, Select, Table, TableCell, TableEmpty, TableFrame, TableHead, TableHeaderCell, TableRow,
 };
 use crate::t;
+use crate::ui::use_toasts;
 
 /// `GET /api/provider-nodes`.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -726,14 +727,55 @@ fn DeleteDialog(
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+async fn copy_text(text: &str) -> bool {
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    let clipboard = window.navigator().clipboard();
+    wasm_bindgen_futures::JsFuture::from(clipboard.write_text(text))
+        .await
+        .is_ok()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::unused_async, reason = "mirrors the wasm signature")]
+async fn copy_text(_text: &str) -> bool {
+    false
+}
+
 /// The node's endpoint, shown read-only in a confirmation so the operator can check which one it is.
 #[component]
 fn Readback(value: String) -> impl IntoView {
+    let toasts = use_toasts();
+    let copy_label = t!("action.copy");
+    let copied = t!("action.copied");
+    let copy_failed = t!("action.copy_failed");
+    let copyable = value.clone();
     view! {
-        <Mono
-            value=value
-            class="block rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs"
-        />
+        <div class="flex flex-wrap items-center gap-2">
+            <Mono
+                value=value
+                class="min-w-0 flex-1 rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs"
+            />
+            <Button
+                label=copy_label
+                variant=ButtonVariant::Outline
+                size=ButtonSize::Sm
+                on_click=Callback::new(move |()| {
+                    let text = copyable.clone();
+                    let copied = copied.clone();
+                    let copy_failed = copy_failed.clone();
+                    leptos::task::spawn_local(async move {
+                        if copy_text(&text).await {
+                            toasts.success(copied);
+                        } else {
+                            toasts.error(copy_failed);
+                        }
+                    });
+                })
+            />
+        </div>
     }
 }
 #[cfg(test)]
