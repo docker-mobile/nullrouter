@@ -575,10 +575,9 @@ fn env_flag(name: &str) -> Option<bool> {
 ///
 /// Upstream reads `settings.headroomUrl` and falls back to
 /// `DEFAULT_HEADROOM_URL`, which is itself `process.env.HEADROOM_URL ||
-/// "http://localhost:8787"`. This port's settings projection
-/// (`nullrouter-contracts`' `settings_response`) carries no `headroomUrl` field,
-/// so there is no stored value to read — the env var is upstream's own override
-/// for the same setting, and the default is identical.
+/// "http://localhost:8787"`. State's settings projection carries no
+/// `headroomUrl` field, so there is no stored value to read — the env var is
+/// upstream's own override for the same setting, and the default is identical.
 fn configured_headroom_url() -> String {
     std::env::var("HEADROOM_URL")
         .ok()

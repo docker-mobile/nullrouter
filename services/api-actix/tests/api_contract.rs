@@ -215,10 +215,6 @@ async fn requested_bootstrap_routes_return_expected_shapes() -> TestResult {
     let routes = [
         ("/api/status", "ok"),
         ("/api/models", "models"),
-        // `requireLogin` was removed deliberately: login is now always
-        // required, so there is no setting to report. `tunnelDashboardAccess`
-        // stands in as a stable settings field.
-        ("/api/settings", "tunnelDashboardAccess"),
         ("/api/keys", "keys"),
         ("/api/providers/client", "connections"),
     ];
@@ -231,6 +227,19 @@ async fn requested_bootstrap_routes_return_expected_shapes() -> TestResult {
             "{uri} response should include {required_field}"
         );
     }
+    Ok(())
+}
+
+#[actix_rt::test]
+async fn settings_relays_state_and_reports_unavailable_without_it() -> TestResult {
+    // The gateway routes `/api/settings` to state, which owns settings; this
+    // direct-access surface relays state's projection. With state unreachable,
+    // the honest answer is 503 naming the gap — not a compile-time stub that
+    // always reports every gate closed.
+    let (status, json) = get_json("/api/settings").await?;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(field(&json, "error")?, "state_unavailable");
     Ok(())
 }
 

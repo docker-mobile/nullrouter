@@ -334,6 +334,23 @@ impl StateClient {
         Some((status, body))
     }
 
+    /// The persisted settings, or `None` when state is unreachable.
+    ///
+    /// State owns settings; `/api/settings` here relays this projection so the
+    /// direct-access surface answers what the gateway routes, not a stub.
+    pub(crate) async fn settings(&self) -> Option<(u16, Value)> {
+        let url = format!("{}/api/settings", self.base);
+        let response = self
+            .client
+            .get(&url)
+            .send()
+            .await
+            .inspect_err(|error| tracing::warn!(%error, "settings unavailable"))
+            .ok()?;
+        let status = response.status().as_u16();
+        Some((status, response.json::<Value>().await.ok()?))
+    }
+
     /// Aggregate usage stats, or `None` when state is unreachable.
     pub(crate) async fn usage_stats(&self) -> Option<Value> {
         let url = format!("{}/internal/v1/usage/stats", self.base);

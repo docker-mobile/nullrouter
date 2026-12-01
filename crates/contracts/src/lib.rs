@@ -81,22 +81,6 @@ pub struct AuthStatusResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SettingsResponse {
-    #[serde(rename = "requireApiKey")]
-    pub require_api_key: bool,
-    #[serde(rename = "hasPassword")]
-    pub has_password: bool,
-    #[serde(rename = "tunnelDashboardAccess")]
-    pub tunnel_dashboard_access: bool,
-    #[serde(rename = "oidcConfigured")]
-    pub oidc_configured: bool,
-    #[serde(rename = "enableRequestLogs")]
-    pub enable_request_logs: bool,
-    #[serde(rename = "enableTranslator")]
-    pub enable_translator: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct KeysResponse {
     pub keys: Vec<serde_json::Value>,
 }
@@ -183,17 +167,6 @@ pub fn auth_status_response() -> AuthStatusResponse {
         oidc_name: None,
         oidc_email: None,
         oidc_login: false,
-    }
-}
-
-pub const fn settings_response() -> SettingsResponse {
-    SettingsResponse {
-        require_api_key: false,
-        has_password: false,
-        tunnel_dashboard_access: false,
-        oidc_configured: false,
-        enable_request_logs: false,
-        enable_translator: false,
     }
 }
 

@@ -1,7 +1,7 @@
 use actix_web::{HttpResponse, http::StatusCode, web};
 use nullrouter_contracts::{
     health_response, init_response, keys_response, provider_execution_error,
-    providers_client_response, settings_response, version_response,
+    providers_client_response, version_response,
 };
 use serde::Deserialize;
 
@@ -42,8 +42,22 @@ pub(super) async fn api_models() -> HttpResponse {
     responses::json(StatusCode::OK, &models::dashboard_models())
 }
 
-pub(super) async fn settings() -> HttpResponse {
-    responses::json(StatusCode::OK, &settings_response())
+pub(super) async fn settings(state: web::Data<crate::state_client::StateClient>) -> HttpResponse {
+    // The gateway routes `/api/settings` to state, which owns settings; this
+    // direct-access surface relays state's projection so a caller reading here
+    // gets what is persisted, not a compile-time stub.
+    let Some((status, body)) = state.settings().await else {
+        return responses::json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &serde_json::json!({
+                "ok": false,
+                "error": "state_unavailable",
+                "message": "The state service is unreachable, so settings could not be read.",
+            }),
+        );
+    };
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+    responses::json(status, &body)
 }
 
 pub(super) async fn keys() -> HttpResponse {

@@ -430,10 +430,9 @@ pub(crate) struct Settings {
     /// Budget for one transform (0 = the default).
     #[serde(default = "default_pxpipe_timeout_ms")]
     pub pxpipe_timeout_ms: u64,
-    // ── routing settings, read by the runtime ──
-    // Persisted here, but omitted from the public `/api/settings` response,
-    // whose shape is pinned by `dashboard_route_parity`. The runtime reads
-    // these through `/internal/v1/routing-context`.
+    // ── routing settings ──
+    // Reported on — and writable through — the public `/api/settings`, and read
+    // by the runtime through `/internal/v1/routing-context`.
     /// `fill-first` (default) or `round-robin`.
     #[serde(default = "default_fallback_strategy")]
     pub fallback_strategy: String,
@@ -466,8 +465,9 @@ pub(crate) struct Settings {
 
 /// The public `/api/settings` projection.
 ///
-/// Separate from [`Settings`] so persistence can carry routing fields without
-/// widening the dashboard-facing contract.
+/// Separate from [`Settings`] so the persisted shape and the wire shape can
+/// differ: the view reports the two secrets as `...Set` booleans and carries
+/// nothing else the store does not.
 ///
 /// Secrets are never projected. `oidc_client_secret` and `saml_cert` are
 /// reported as the booleans `oidcClientSecretSet` / `samlCertSet`, the same
@@ -502,6 +502,18 @@ pub(crate) struct SettingsView {
     pub pxpipe_auto_install: bool,
     pub pxpipe_min_chars: u64,
     pub pxpipe_timeout_ms: u64,
+    /// `fill-first` (default) or `round-robin`.
+    pub fallback_strategy: String,
+    /// Calls to keep on one account before rotating (upstream default 3).
+    pub sticky_round_robin_limit: u32,
+    /// How a combo picks among its models: `fallback` (default), `round-robin`,
+    /// or `fusion`.
+    ///
+    /// Distinct from `fallback_strategy`, which chooses among *accounts* for one
+    /// model; a combo chooses among *models*.
+    pub combo_strategy: String,
+    /// Requests to keep on one combo model before rotating (upstream default 1).
+    pub combo_sticky_round_robin_limit: u32,
     /// Per-combo strategy overrides, as upstream reports them on `/api/settings`.
     pub combo_strategies: BTreeMap<String, ComboStrategyOverride>,
 }
@@ -530,6 +542,10 @@ impl From<Settings> for SettingsView {
             pxpipe_auto_install: settings.pxpipe_auto_install,
             pxpipe_min_chars: settings.pxpipe_min_chars,
             pxpipe_timeout_ms: settings.pxpipe_timeout_ms,
+            fallback_strategy: settings.fallback_strategy,
+            sticky_round_robin_limit: settings.sticky_round_robin_limit,
+            combo_strategy: settings.combo_strategy,
+            combo_sticky_round_robin_limit: settings.combo_sticky_round_robin_limit,
             combo_strategies: settings.combo_strategies,
         }
     }
@@ -1254,6 +1270,18 @@ impl StateStore {
             }
             if let Some(pxpipe_timeout_ms) = update.pxpipe_timeout_ms {
                 snapshot.settings.pxpipe_timeout_ms = pxpipe_timeout_ms;
+            }
+            if let Some(fallback_strategy) = update.fallback_strategy {
+                snapshot.settings.fallback_strategy = fallback_strategy;
+            }
+            if let Some(sticky_round_robin_limit) = update.sticky_round_robin_limit {
+                snapshot.settings.sticky_round_robin_limit = sticky_round_robin_limit;
+            }
+            if let Some(combo_strategy) = update.combo_strategy {
+                snapshot.settings.combo_strategy = combo_strategy;
+            }
+            if let Some(combo_sticky_round_robin_limit) = update.combo_sticky_round_robin_limit {
+                snapshot.settings.combo_sticky_round_robin_limit = combo_sticky_round_robin_limit;
             }
             if let Some(combo_strategies) = update.combo_strategies {
                 snapshot.settings.combo_strategies = combo_strategies;
@@ -2001,6 +2029,18 @@ pub(crate) struct SettingsUpdate {
     pub pxpipe_auto_install: Option<bool>,
     pub pxpipe_min_chars: Option<u64>,
     pub pxpipe_timeout_ms: Option<u64>,
+    /// `fill-first` (default) or `round-robin`.
+    pub fallback_strategy: Option<String>,
+    /// Calls to keep on one account before rotating (upstream default 3).
+    pub sticky_round_robin_limit: Option<u32>,
+    /// How a combo picks among its models: `fallback` (default), `round-robin`,
+    /// or `fusion`.
+    ///
+    /// Distinct from `fallback_strategy`, which chooses among *accounts* for one
+    /// model; a combo chooses among *models*.
+    pub combo_strategy: Option<String>,
+    /// Requests to keep on one combo model before rotating (upstream default 1).
+    pub combo_sticky_round_robin_limit: Option<u32>,
     /// A whole-map replacement, as upstream's dashboard sends it.
     ///
     /// Replaced rather than merged deliberately: the dashboard prunes an entry when a

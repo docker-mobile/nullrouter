@@ -517,6 +517,10 @@ struct SettingsRequest {
     pxpipe_auto_install: Option<bool>,
     pxpipe_min_chars: Option<u64>,
     pxpipe_timeout_ms: Option<u64>,
+    fallback_strategy: Option<String>,
+    sticky_round_robin_limit: Option<u32>,
+    combo_strategy: Option<String>,
+    combo_sticky_round_robin_limit: Option<u32>,
     combo_strategies: Option<std::collections::BTreeMap<String, ComboStrategyOverride>>,
 }
 
@@ -551,6 +555,10 @@ async fn update_settings(store: web::Data<StateStore>, body: web::Bytes) -> Http
         pxpipe_auto_install: request.pxpipe_auto_install,
         pxpipe_min_chars: request.pxpipe_min_chars,
         pxpipe_timeout_ms: request.pxpipe_timeout_ms,
+        fallback_strategy: request.fallback_strategy,
+        sticky_round_robin_limit: request.sticky_round_robin_limit,
+        combo_strategy: request.combo_strategy,
+        combo_sticky_round_robin_limit: request.combo_sticky_round_robin_limit,
         combo_strategies: request.combo_strategies,
     };
     store_json(
