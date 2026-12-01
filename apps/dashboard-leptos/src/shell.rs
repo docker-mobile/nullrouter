@@ -386,7 +386,7 @@ pub fn Shell(children: Children) -> impl IntoView {
                         view! {
                             <button
                                 type="button"
-                                class="fixed inset-0 z-30 bg-black/50 backdrop-blur-[1px] \
+                                class="fixed inset-0 z-30 bg-primary/50 backdrop-blur-[1px] \
                                        animate-in fade-in duration-[120ms] md:hidden"
                                 aria-label="Close navigation"
                                 on:click=move |_| {
@@ -556,7 +556,7 @@ fn NavSection(
                     view! {
                         <p
                             class="px-2.5 pb-1 text-[0.6875rem] font-medium uppercase tracking-wider \
-                                   text-muted-foreground/80 opacity-0"
+                                   text-muted-foreground opacity-0"
                             aria-hidden="true"
                         >
                             {collapsed_heading.clone()}
@@ -569,7 +569,7 @@ fn NavSection(
                             type="button"
                             class="flex w-full items-center justify-between gap-2 rounded-md px-2.5 \
                                    py-1 text-start text-[0.6875rem] font-medium uppercase \
-                                   tracking-wider text-muted-foreground/80 outline-none \
+                                   tracking-wider text-muted-foreground outline-none \
                                    transition-colors hover:text-foreground \
                                    focus-visible:ring-[3px] focus-visible:ring-ring/50"
                             aria-expanded=move || open.get().to_string()

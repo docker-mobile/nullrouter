@@ -152,7 +152,7 @@ fn ServiceCard(
                                 }
                                     .into_any()
                             }}
-                            <p class="break-all font-mono text-[0.6875rem] text-muted-foreground/70">
+                            <p class="break-all font-mono text-[0.6875rem] text-muted-foreground">
                                 {visible_path}
                             </p>
                         </div>

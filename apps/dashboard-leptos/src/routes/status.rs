@@ -48,7 +48,7 @@ pub fn StatusPage() -> impl IntoView {
                 <AlertTitle>{not_built_title}</AlertTitle>
                 <AlertDescription>
                     <p>{not_built_body}</p>
-                    <p class="mt-1 font-mono text-xs text-muted-foreground/80">
+                    <p class="mt-1 font-mono text-xs text-muted-foreground">
                         {move || path.get()}
                     </p>
                 </AlertDescription>
