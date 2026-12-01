@@ -16,6 +16,15 @@ pub struct ApiKeyRow {
     pub is_active: bool,
     #[serde(default)]
     pub created_at: String,
+    /// Operator-set caps, absent on a key stored without one. The state service omits
+    /// the fields rather than sending null, so absence and uncapped are the same thing
+    /// and neither reads as a zero -- zero is a real cap on this surface.
+    #[serde(default)]
+    pub quota_tpm: Option<u64>,
+    #[serde(default)]
+    pub quota_rpm: Option<u64>,
+    #[serde(default)]
+    pub quota_monthly_usd: Option<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -30,14 +39,37 @@ pub struct CreatedKey {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CreateKeyBody<'a> {
     pub name: &'a str,
+    /// Optional caps: a field left off the wire leaves the key uncapped, the way the
+    /// create form's empty fields mean uncapped. The names are the state service's
+    /// (`quotaTpm`/`quotaRpm`/`quotaMonthlyUsd`); a `snake_case` name would deserialize
+    /// to `None` server-side and the cap would silently never land.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_tpm: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_rpm: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_monthly_usd: Option<f64>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateKeyBody {
-    pub is_active: bool,
+    /// Optional so a quota-only edit does not touch the key's active state: the store
+    /// treats a present key as "set this", including to the value it already holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_active: Option<bool>,
+    /// Caps as the store applies them: a present field sets the cap, an absent one
+    /// leaves it unchanged. There is no "unset" on this surface, so an emptied field
+    /// in the edit form keeps the cap it was showing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_tpm: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_rpm: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_monthly_usd: Option<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -504,7 +536,11 @@ fn civil_label(ms: i64) -> String {
     let secs = ms.div_euclid(1000);
     let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
     let secs_of_day = secs.rem_euclid(86_400);
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", secs_of_day / 3600, (secs_of_day % 3600) / 60)
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}",
+        secs_of_day / 3600,
+        (secs_of_day % 3600) / 60
+    )
 }
 
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
@@ -562,8 +598,9 @@ fn hex_digit(value: u8) -> char {
 #[cfg(test)]
 mod tests {
     use super::{
-        Availability, CombosList, CustomModels, DisabledModels, ModelTestResult, ModelsList,
-        is_valid_combo_name, price_rows, timestamp_label, timestamp_label_at,
+        Availability, CombosList, CreateKeyBody, CustomModels, DisabledModels, KeysList,
+        ModelTestResult, ModelsList, UpdateKeyBody, is_valid_combo_name, price_rows,
+        timestamp_label, timestamp_label_at,
     };
 
     /// `GET /api/models`, captured from the running router.
@@ -759,5 +796,84 @@ mod tests {
         for name in ["", "has space", "slash/es", "bang!", "über"] {
             assert!(!is_valid_combo_name(name), "{name} should be refused");
         }
+    }
+
+    /// `GET /api/keys` with one capped key, in the state service's response shape: the
+    /// caps are camelCase and omitted entirely on an uncapped key.
+    const KEYS_BODY: &str = r#"{"keys":[
+        {"id":"key_1","key":"nr_nullrouter_state_...redacted","name":"probe",
+         "machineId":"nullrouter-state","isActive":true,"createdAt":"unix-ms:1788527311412",
+         "quotaTpm":12000,"quotaRpm":60,"quotaMonthlyUsd":25.5},
+        {"id":"key_2","key":"nr_nullrouter_state_...redacted","name":"legacy",
+         "machineId":"nullrouter-state","isActive":true,"createdAt":"unix-ms:1788527311412"}
+    ]}"#;
+
+    #[test]
+    fn the_keys_list_decodes_its_quota_caps() {
+        let parsed: KeysList = serde_json::from_str(KEYS_BODY).expect("decodes");
+        let capped = parsed.keys.first().expect("two keys");
+        assert_eq!(capped.quota_tpm, Some(12_000));
+        assert_eq!(capped.quota_rpm, Some(60));
+        assert_eq!(capped.quota_monthly_usd, Some(25.5));
+
+        // A key stored without caps must not read as capped at zero: zero is a real cap
+        // on this surface, and uncapped is the absence of one.
+        let legacy = parsed.keys.get(1).expect("two keys");
+        assert_eq!(legacy.quota_tpm, None);
+        assert_eq!(legacy.quota_rpm, None);
+        assert_eq!(legacy.quota_monthly_usd, None);
+    }
+
+    #[test]
+    fn a_create_body_sends_the_quota_names_the_state_service_reads() {
+        // The handlers read `quotaTpm`/`quotaRpm`/`quotaMonthlyUsd`. A snake_case name
+        // would deserialize to `None` server-side and the cap would silently never land.
+        let body = serde_json::to_string(&CreateKeyBody {
+            name: "probe",
+            quota_tpm: Some(12_000),
+            quota_rpm: None,
+            quota_monthly_usd: Some(25.5),
+        })
+        .expect("encodes");
+        assert!(body.contains("\"quotaTpm\":12000"), "{body}");
+        assert!(body.contains("\"quotaMonthlyUsd\":25.5"), "{body}");
+        assert!(!body.contains("quotaRpm"), "{body}");
+        assert!(!body.contains("quota_tpm"), "{body}");
+
+        // Empty fields mean uncapped, so nothing is sent rather than a zero.
+        let uncapped = serde_json::to_string(&CreateKeyBody {
+            name: "probe",
+            quota_tpm: None,
+            quota_rpm: None,
+            quota_monthly_usd: None,
+        })
+        .expect("encodes");
+        assert!(!uncapped.contains("quota"), "{uncapped}");
+    }
+
+    #[test]
+    fn an_update_body_sends_only_what_it_sets() {
+        // The store treats a present key as "set this", so a quota-only edit must not
+        // carry `isActive` and a raise must not carry the caps that stayed empty.
+        let body = serde_json::to_string(&UpdateKeyBody {
+            is_active: None,
+            quota_tpm: Some(60),
+            quota_rpm: None,
+            quota_monthly_usd: None,
+        })
+        .expect("encodes");
+        assert!(body.contains("\"quotaTpm\":60"), "{body}");
+        assert!(!body.contains("isActive"), "{body}");
+        assert!(!body.contains("quotaRpm"), "{body}");
+
+        let toggle = serde_json::to_string(&UpdateKeyBody {
+            is_active: Some(false),
+            quota_tpm: None,
+            quota_rpm: None,
+            quota_monthly_usd: None,
+        })
+        .expect("encodes");
+        assert!(toggle.contains("\"isActive\":false"), "{toggle}");
+        assert!(!toggle.contains("quota"), "{toggle}");
     }
 }
