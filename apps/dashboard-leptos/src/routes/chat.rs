@@ -201,9 +201,9 @@ fn ConversationBox(
     view! {
         // A chat is the one place on this dashboard where a tall fixed pane is right: the transcript has
         // to scroll independently of the composer, and the composer has to stay at the bottom where the
-        // eye expects it.
-        <div class="flex h-[calc(100dvh-16rem)] min-h-[26rem] flex-col overflow-hidden rounded-xl border \
-                    border-border bg-card shadow-xs">
+        // eye expects it. Below `lg` the pane is content-sized and `min-h` keeps it from collapsing.
+        <div class="flex min-h-[26rem] flex-col overflow-hidden rounded-xl border \
+                    border-border bg-card shadow-xs lg:h-[calc(100dvh-16rem)]">
             <div class="flex-1 space-y-4 overflow-y-auto p-4">
                 {move || {
                     let msgs = messages.get();
@@ -511,6 +511,7 @@ fn ModelBar(
                                        bg-transparent px-2 font-mono text-xs outline-none \
                                        focus-visible:border-ring focus-visible:ring-[3px] \
                                        focus-visible:ring-ring/40 dark:bg-input/20"
+                                aria-label=t!("chat.model")
                                 prop:value=move || selected_model.get()
                                 on:change=move |event| {
                                     set_selected_model.set(event_target_value(&event));
@@ -690,7 +691,8 @@ fn Message(message: ChatMessage) -> impl IntoView {
                                             <summary class="flex cursor-pointer select-none items-center \
                                                             gap-1.5 px-2.5 py-1.5 text-[0.6875rem] \
                                                             font-medium uppercase tracking-wide \
-                                                            text-muted-foreground">
+                                                            text-muted-foreground transition-colors \
+                                                            hover:bg-accent">
                                                 <Icon
                                                     name=IconName::ChevronRight
                                                     class="size-3 transition-transform group-open:rotate-90"
@@ -734,6 +736,7 @@ fn ChatComposer(
                 }
             >
                 <textarea
+                    aria-label=t!("chat.input_placeholder")
                     class="min-h-10 max-h-32 flex-1 resize-none rounded-md border border-input \
                            bg-transparent px-2.5 py-2 text-sm leading-relaxed outline-none \
                            placeholder:text-muted-foreground focus-visible:border-ring \
