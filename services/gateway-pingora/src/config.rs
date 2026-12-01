@@ -206,6 +206,16 @@ impl GatewayConfig {
         )
     }
 
+    /// The upstream route a `/v/{key}/<inner>` compatibility alias forwards to.
+    ///
+    /// The alias is an inference surface: the key in its URL is a scoped runtime credential, so
+    /// only inner paths that map to the runtime upstream are served. A leaked `/v1` key must not
+    /// read key management or start a tunnel by aliasing onto their paths, so every other inner
+    /// path is `None` and the gateway refuses the request with the alias's denial envelope.
+    pub fn alias_route_for(&self, inner_path: &str) -> Option<RouteKind> {
+        (self.route_for_path(inner_path) == RouteKind::Runtime).then_some(RouteKind::Runtime)
+    }
+
     pub const fn target_for(&self, route: RouteKind) -> &Upstream {
         match route {
             RouteKind::Api => &self.api_upstream,

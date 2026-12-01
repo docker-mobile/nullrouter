@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use bytes::Bytes;
 use http::header;
+use nullrouter_contracts::{AuthorizeRequest, SecretString};
 use pingora_core::Result as PingoraResult;
 use pingora_core::upstreams::peer::HttpPeer;
 use pingora_error::{Error, ErrorType};
@@ -10,14 +11,19 @@ use std::net::IpAddr;
 
 use crate::auth::{AuthClient, AuthClientError};
 use crate::policy::{
-    AccessDecision, AuthorizationState, authorization_request, stamp_trusted_identity_headers,
+    AccessDecision, AccessRequirement, AuthorizationState, authorization_request,
+    stamp_trusted_identity_headers,
 };
+use crate::routing::split_alias_path;
 use crate::{GatewayConfig, RouteKind};
 
 #[derive(Debug, Default)]
 pub struct GatewayContext {
     route: Option<RouteKind>,
     client_ip: Option<IpAddr>,
+    /// The inner path a `/v/{key}/<inner>` alias forwards upstream. `None` for a direct request,
+    /// whose path goes upstream unchanged.
+    alias_inner: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -54,6 +60,59 @@ impl GatewayProxy {
     fn route_for_request(&self, session: &Session, ctx: &GatewayContext) -> RouteKind {
         ctx.route
             .unwrap_or_else(|| self.config.route_for_path(session.req_header().uri.path()))
+    }
+
+    /// The `/v/{key}/<inner>` compatibility alias: authorize by the key in the URL segment, then
+    /// forward the inner path, unchanged, to the same upstream it maps to.
+    ///
+    /// The round trip is the one a header-auth key makes, built from the URL segment instead of
+    /// the headers: the alias exists for clients that cannot send one. It runs regardless of the
+    /// `requireApiKey` setting — a client that spells the key into its URL is asking that key to
+    /// be validated, and the header path's gate never sees this request.
+    ///
+    /// Only runtime inner paths are served. A scoped key is an inference credential — the Auth
+    /// service never lets one reach `/api/*` — so aliasing it onto control-plane paths would let
+    /// a leaked `/v1` key read key management; those inner paths are refused with the alias's
+    /// denial envelope, before the Auth round trip.
+    async fn alias_request(
+        &self,
+        session: &mut Session,
+        ctx: &mut GatewayContext,
+        key: &str,
+        inner: &str,
+        peer_ip: Option<IpAddr>,
+    ) -> PingoraResult<bool> {
+        let Some(route) = self.config.alias_route_for(inner) else {
+            write_access_response(session, AccessDecision::Unauthorized).await?;
+            return Ok(true);
+        };
+        ctx.route = Some(route);
+        ctx.client_ip = peer_ip;
+
+        let request = AuthorizeRequest::Runtime {
+            api_key: Some(SecretString::new(key.to_owned())),
+        };
+        let state = match self.auth_client.authorize(&request).await {
+            Ok(response) if response.authorized => AuthorizationState::Authorized {
+                // A runtime key carries no dashboard role; the absence reads as the legacy
+                // full-access principal, exactly as the header path reads it.
+                role: response
+                    .role
+                    .as_deref()
+                    .map(crate::policy::PrincipalRole::parse),
+            },
+            Ok(_) => AuthorizationState::Denied,
+            Err(_) => AuthorizationState::Unavailable,
+        };
+        // `RuntimeApiKey`'s decision is the established denial shape for a rejected key: 401
+        // `{"error":"Unauthorized"}`, the envelope a header-auth denial returns.
+        let decision = AccessRequirement::RuntimeApiKey.decision(state);
+        if decision != AccessDecision::Allow {
+            write_access_response(session, decision).await?;
+            return Ok(true);
+        }
+        ctx.alias_inner = Some(inner.to_owned());
+        Ok(false)
     }
 }
 
@@ -93,6 +152,14 @@ impl ProxyHttp for GatewayProxy {
             .and_then(|address| address.as_inet())
             .map(std::net::SocketAddr::ip);
         let method = session.req_header().method.clone();
+        // The tokenized compatibility alias authorizes by the key in its URL and forwards the
+        // inner path; handled apart so the header path pays nothing for it.
+        let alias = split_alias_path(path).map(|(key, inner)| (key.to_owned(), inner.to_owned()));
+        if let Some((key, inner)) = alias {
+            return self
+                .alias_request(session, ctx, &key, &inner, peer_ip)
+                .await;
+        }
         let route = self.config.route_for_path(path);
         let requirement = self.config.access_requirement(path, &method, peer_ip);
         ctx.route = Some(route);
@@ -171,6 +238,27 @@ impl ProxyHttp for GatewayProxy {
         let route = self.route_for_request(session, ctx);
         let target = self.config.target_for(route);
         upstream_request.insert_header(header::HOST, target.authority())?;
+        // An alias request forwards the inner path, query preserved: the upstream sees the same
+        // request a header-auth client would have sent, minus the URL segment that authorized it.
+        if let Some(inner) = ctx.alias_inner.as_deref() {
+            let path_and_query = session
+                .req_header()
+                .uri
+                .path_and_query()
+                .and_then(|value| value.query())
+                .map_or_else(|| inner.to_owned(), |query| format!("{inner}?{query}"));
+            let uri = http::Uri::builder()
+                .path_and_query(path_and_query)
+                .build()
+                .map_err(|error| {
+                    Error::because(
+                        ErrorType::InvalidHTTPHeader,
+                        "alias path rewrite built an invalid request URI",
+                        error,
+                    )
+                })?;
+            upstream_request.set_uri(uri);
+        }
         let client_ip = ctx
             .client_ip
             .ok_or_else(|| Error::new(ErrorType::InternalError))?;

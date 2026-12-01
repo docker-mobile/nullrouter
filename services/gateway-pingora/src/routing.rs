@@ -37,6 +37,29 @@ pub(crate) fn route_for_path(path: &str) -> RouteKind {
     }
 }
 
+/// The tokenized compatibility alias: `/v/{key}/<inner>`.
+///
+/// Some clients cannot send an `Authorization` header at all — VS Code extensions and tools
+/// with fixed request builders among them. The reference routers accept the key in the URL for
+/// exactly those; this is the same compatibility surface. The gateway authorizes the request
+/// by the key in the first path segment and forwards the inner path, unchanged, to the upstream
+/// it maps to (`/v/{key}/v1/chat/completions` reaches the runtime as `/v1/chat/completions`).
+///
+/// Only a non-empty key and a non-empty inner path split. `/v1/*` itself, a bare `/v/{key}` and
+/// empty segments are not alias paths and keep their existing routing.
+#[inline]
+pub fn split_alias_path(path: &str) -> Option<(&str, &str)> {
+    let rest = path.strip_prefix("/v/")?;
+    let (key, inner) = rest.split_once('/')?;
+    if key.is_empty() || inner.is_empty() {
+        return None;
+    }
+    // `split_once` drops the separator; the inner path keeps it, so it reaches the upstream
+    // with its leading slash intact.
+    let inner = rest.strip_prefix(key)?;
+    Some((key, inner))
+}
+
 fn is_auth_path(path: &str) -> bool {
     path == "/api/auth" || path.starts_with("/api/auth/")
 }

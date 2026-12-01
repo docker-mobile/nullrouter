@@ -14,3 +14,4 @@ pub use policy::{
     stamp_trusted_identity_headers,
 };
 pub use proxy::{GatewayContext, GatewayProxy};
+pub use routing::split_alias_path;

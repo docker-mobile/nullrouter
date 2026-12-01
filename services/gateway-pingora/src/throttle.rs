@@ -263,7 +263,7 @@ mod tests {
             let address = IpAddr::V4(Ipv4Addr::from(index.to_be_bytes()));
             limiter.check(address, now);
         }
-        let tracked = limiter.buckets.lock().map(|guard| guard.len()).unwrap_or(0);
+        let tracked = limiter.buckets.lock().map_or(0, |guard| guard.len());
         assert!(
             tracked <= super::MAX_TRACKED_ADDRESSES,
             "tracked {tracked} addresses, cap is {}",
