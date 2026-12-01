@@ -26,23 +26,24 @@
 //! whole combo was down. That is the failure this module removes.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 
 use nullrouter_providers::{
-    capabilities_for_model, infer_provider_from_model_name, model_pricing, parse_model,
+    capabilities_for_model, entry, find_model, infer_provider_from_model_name, model_pricing,
+    parse_model,
 };
 use serde::{Deserialize, Serialize};
 
 /// How a combo picks among its models.
 ///
-/// Own brand: `NullRouter` covers 12 of `OmniRoute`'s 19 public strategies
+/// Own brand: `NullRouter` covers 15 of `OmniRoute`'s 22 public strategies
 /// (`ROUTING_STRATEGY_VALUES`) plus its internal `quota-share` and 9Router's
 /// `capacity` adapter, in zero-copy style. `priority` and `fill-first` collapse
 /// into [`Self::Fallback`], `p2c` and `least-used` share [`Self::P2c`], and the
-/// seven not yet ported — `random`, `strict-random`, `context-relay`,
-/// `context-optimized`, `cache-optimized`, `headroom`, `pipeline` — read as
+/// seven not yet ported — `context-relay`, `expiry-first`, `headroom`,
+/// `quota-weighted`, `cache-optimized`, `pipeline`, `jev` — read as
 /// [`Self::Fallback`] in [`Self::from_settings`]. Every variant has a real
 /// ordering; the ones that need no shared cursor are pure functions of their
 /// signals and the request's features. The reset pair substitutes the cooldown
@@ -57,10 +58,19 @@ pub(crate) enum ComboStrategy {
     Fusion,
     /// Weighted random by `weight` (port of `OmniRoute` `weighted`).
     Weighted,
+    /// Unweighted shuffle, re-drawn every request (port of `OmniRoute` `random`).
+    Random,
+    /// Deal from a per-combo shuffled deck: no model leads twice before every
+    /// model has led once, then a fresh shuffle (port of `OmniRoute`
+    /// `strict-random`).
+    StrictRandom,
     /// Least-used / P2C power-of-two-choices (port of `OmniRoute` `p2c`/`least-used`).
     P2c,
     /// Cost-optimized: cheapest healthy first (port of `OmniRoute` `cost-optimized`).
     CostOptimized,
+    /// Context-optimized: largest registry context window first
+    /// (port of `OmniRoute` `context-optimized`).
+    ContextOptimized,
     /// Quota-share DRR with per-connection semaphore (port of `OmniRoute` quota-share).
     QuotaShare,
     /// Auto: 16-factor scored (`health + quota + costInv + latencyP95 + taskFit`).
@@ -87,8 +97,13 @@ impl ComboStrategy {
             Some("round-robin") => Self::RoundRobin,
             Some("fusion") => Self::Fusion,
             Some("weighted") => Self::Weighted,
+            Some("random") => Self::Random,
+            Some("strict-random") => Self::StrictRandom,
             Some("p2c" | "least-used") => Self::P2c,
             Some("cost-optimized" | "cost_optimized" | "cheap") => Self::CostOptimized,
+            // `context` is the reference's `normalizeRoutingStrategy` alias for
+            // `context-optimized`.
+            Some("context-optimized" | "context") => Self::ContextOptimized,
             Some("quota-share" | "quota_share") => Self::QuotaShare,
             Some("auto") => Self::Auto,
             Some("capacity") => Self::Capacity,
@@ -109,8 +124,11 @@ impl ComboStrategy {
             Self::RoundRobin => "round-robin",
             Self::Fusion => "fusion",
             Self::Weighted => "weighted",
+            Self::Random => "random",
+            Self::StrictRandom => "strict-random",
             Self::P2c => "p2c",
             Self::CostOptimized => "cost-optimized",
+            Self::ContextOptimized => "context-optimized",
             Self::QuotaShare => "quota-share",
             Self::Auto => "auto",
             Self::Capacity => "capacity",
@@ -456,6 +474,32 @@ fn effective_signal(model: &str, signals: &BTreeMap<String, ModelSignal>) -> Mod
     signal
 }
 
+/// The registry's per-model context window for one combo member.
+///
+/// Read straight from the registry's model table (`find_model` over the
+/// generated `registry.json`) rather than through the merged signals: a
+/// published window is static and the registry is its source. Models the
+/// registry does not list read as zero-length, which sorts last — an unlisted
+/// model is a fallback, never a dropped one.
+fn registry_context_length(model: &str) -> u64 {
+    let parsed = parse_model(model);
+    let name = if parsed.model.is_empty() {
+        model
+    } else {
+        parsed.model.as_str()
+    };
+    let provider = parsed
+        .provider
+        .as_deref()
+        .unwrap_or_else(|| infer_provider_from_model_name(name));
+    // Models are keyed by the provider's alias when it declares one, so the
+    // canonical id resolves to its models key first (`claude` -> `cc`).
+    let key = entry(provider).map_or(provider, |found| found.models_key());
+    find_model(key, name)
+        .and_then(|found| found.context_length)
+        .unwrap_or(0)
+}
+
 /// Where a combo's rotation currently sits.
 #[derive(Debug, Clone, Default)]
 struct Rotation {
@@ -472,18 +516,31 @@ struct Rotation {
     models: Vec<String>,
 }
 
+/// One combo's strict-random deal: the un-dealt cards in shuffle order, and the
+/// model list the shuffle came from. Held so an edited combo reshuffles instead
+/// of dealing into a list it no longer describes — the same self-check the
+/// round-robin cursor makes.
+#[derive(Debug, Clone, Default)]
+struct StrictDeck {
+    remaining: VecDeque<String>,
+    models: Vec<String>,
+}
+
 /// All per-combo state lives behind one lock.
 ///
 /// The cursor is round-robin's, the counters are P2C's and quota-share's load
-/// estimate, and `last_good` is LastKnownGood's sticky record. Keeping them
-/// together means each strategy needs no second lock; the remaining strategies
-/// stay lock-free and only read the immutable atomic tick.
+/// estimate, `last_good` is `LastKnownGood`'s sticky record, and `decks` holds
+/// strict-random's un-dealt shuffles. Keeping them together means each strategy
+/// needs no second lock; the remaining strategies stay lock-free and only read
+/// the immutable atomic tick.
 #[derive(Debug, Default)]
 struct RotationData {
     cursors: HashMap<String, Rotation>,
     counters: HashMap<String, u32>,
-    /// The model LastKnownGood last led with, one record per combo.
+    /// The model `LastKnownGood` last led with, one record per combo.
     last_good: HashMap<String, String>,
+    /// The un-dealt cards strict-random deals from, one deck per combo.
+    decks: HashMap<String, StrictDeck>,
 }
 
 /// Per-combo rotation cursors and load counters, shared across requests.
@@ -613,6 +670,21 @@ fn rotate_from(models: &[String], index: usize) -> Vec<String> {
     rotated.extend_from_slice(models.get(index..).unwrap_or_default());
     rotated.extend_from_slice(models.get(..index).unwrap_or_default());
     rotated
+}
+
+/// Fisher-Yates shuffle over a copy, seeded from the shared tick.
+///
+/// `random` redraws the shuffle every request; `strict-random` draws it once per
+/// exhausted deck. Seeded from [`RotationState::next_seed`] so an ordering is
+/// reproducible in a test and never depends on process-global randomness.
+fn shuffle_order(models: &[String], seed: u64) -> Vec<String> {
+    let mut ordered = models.to_vec();
+    let mut rng = SmallRng::new(seed);
+    for index in (1..ordered.len()).rev() {
+        let swap = modulo_index(rng.next_u64(), index + 1);
+        ordered.swap(index, swap);
+    }
+    ordered
 }
 
 /// Weighted shuffle: repeatedly draw a candidate with probability proportional
@@ -768,6 +840,21 @@ fn cost_order(models: &[String], signals: &BTreeMap<String, ModelSignal>) -> Vec
     rows.into_iter().map(|(_, model, _, _)| model).collect()
 }
 
+/// Largest registry context window first.
+///
+/// Equal windows — and the zero-length of models the registry does not list —
+/// keep the configured order, so the tie-break is the operator's own fallback
+/// chain and nothing is dropped for an efficiency win.
+fn context_order(models: &[String]) -> Vec<String> {
+    let mut rows: Vec<(usize, String, u64)> = models
+        .iter()
+        .enumerate()
+        .map(|(index, model)| (index, model.clone(), registry_context_length(model)))
+        .collect();
+    rows.sort_by(|left, right| right.2.cmp(&left.2).then_with(|| left.0.cmp(&right.0)));
+    rows.into_iter().map(|(_, model, _)| model).collect()
+}
+
 /// Deficit round-robin over per-connection quota counters.
 ///
 /// A model's credit is the inverse of its quota backoff, mirroring the store's
@@ -917,6 +1004,58 @@ fn lkgp_order(
     }
 }
 
+/// Deal from a shuffled deck: each request leads with the next un-dealt card,
+/// and the deck reshuffles only when exhausted — no model leads twice before
+/// every model has led once.
+///
+/// The deck lives in the shared rotation state keyed by combo, like the
+/// round-robin cursor, and records the model list it was shuffled from so an
+/// edited combo reshuffles instead of dealing into a list it no longer
+/// describes. Un-dealt cards follow the leader in shuffle order; cards already
+/// dealt close the chain in configured order. A poisoned lock degrades to the
+/// configured order.
+fn strict_random_order(
+    models: &[String],
+    combo: &str,
+    seed: u64,
+    rotation: &RotationState,
+) -> Vec<String> {
+    let Ok(mut data) = rotation.inner.lock() else {
+        return models.to_vec();
+    };
+    let stale_or_exhausted = data
+        .decks
+        .get(combo)
+        .is_none_or(|deck| deck.models != models || deck.remaining.is_empty());
+    if stale_or_exhausted {
+        let remaining: VecDeque<String> = shuffle_order(models, seed).into_iter().collect();
+        data.decks.insert(
+            combo.to_owned(),
+            StrictDeck {
+                remaining,
+                models: models.to_vec(),
+            },
+        );
+    }
+    let Some(deck) = data.decks.get_mut(combo) else {
+        return models.to_vec();
+    };
+    let Some(leader) = deck.remaining.pop_front() else {
+        return models.to_vec();
+    };
+    let mut ordered = Vec::with_capacity(models.len());
+    ordered.push(leader.clone());
+    for model in &deck.remaining {
+        ordered.push(model.clone());
+    }
+    for model in models {
+        if model != &leader && !deck.remaining.contains(model) {
+            ordered.push(model.clone());
+        }
+    }
+    ordered
+}
+
 /// Promote a model that can read the attachment, when the request has one.
 /// Without such content — and when no model is capable — the configured order
 /// stands. The capable set is kept in configured order so the tie-break is the
@@ -980,7 +1119,8 @@ pub(crate) struct OrderingContext<'a> {
 /// anyway, so rotating would only shuffle which one judges. `RoundRobin` starts
 /// from the rotating cursor and wraps, so every model remains a fallback for the
 /// others rather than only the ones after it. The remaining strategies reorder
-/// from signals but always return the whole list.
+/// from their inputs — signals, the registry, a shuffled deal — but always
+/// return the whole list.
 #[allow(
     dead_code,
     reason = "the request path uses ordered_models_with_signals; this narrow form is kept for the bench and unit tests"
@@ -1034,9 +1174,14 @@ pub(crate) fn ordered_models_with_signals(
         ComboStrategy::Weighted => {
             weighted_order(models, rotation.next_seed(combo), inputs.signals)
         }
+        ComboStrategy::Random => shuffle_order(models, rotation.next_seed(combo)),
+        ComboStrategy::StrictRandom => {
+            strict_random_order(models, combo, rotation.next_seed(combo), rotation)
+        }
         ComboStrategy::P2c => p2c_order(models, combo, rotation.next_seed(combo), rotation),
         ComboStrategy::QuotaShare => quota_order(models, rotation.next_seed(combo), inputs.signals),
         ComboStrategy::CostOptimized => cost_order(models, inputs.signals),
+        ComboStrategy::ContextOptimized => context_order(models),
         ComboStrategy::ResetAware => reset_aware_order(models, inputs.signals),
         ComboStrategy::ResetWindow => reset_window_order(models, inputs.signals),
         ComboStrategy::Capacity => capacity_order(models, inputs.signals, inputs.features),
@@ -1119,7 +1264,7 @@ mod tests {
     use super::{
         ComboStrategy, FACTORS, ModelSignal, OrderingContext, RequestFeatures, RotationState,
         ScoreConfig, ordered_models, ordered_models_with_signals, rotate_from, score,
-        score_with_config, stable_hash, weighted_order,
+        score_with_config, shuffle_order, stable_hash, weighted_order,
     };
     use std::collections::BTreeMap;
 
@@ -1194,10 +1339,14 @@ mod tests {
             (Some("round-robin"), ComboStrategy::RoundRobin),
             (Some("fusion"), ComboStrategy::Fusion),
             (Some("weighted"), ComboStrategy::Weighted),
+            (Some("random"), ComboStrategy::Random),
+            (Some("strict-random"), ComboStrategy::StrictRandom),
             (Some("p2c"), ComboStrategy::P2c),
             (Some("least-used"), ComboStrategy::P2c),
             (Some("cost-optimized"), ComboStrategy::CostOptimized),
             (Some("cheap"), ComboStrategy::CostOptimized),
+            (Some("context-optimized"), ComboStrategy::ContextOptimized),
+            (Some("context"), ComboStrategy::ContextOptimized),
             (Some("quota-share"), ComboStrategy::QuotaShare),
             (Some("reset-aware"), ComboStrategy::ResetAware),
             (Some("reset-window"), ComboStrategy::ResetWindow),
@@ -1320,9 +1469,13 @@ mod tests {
         for strategy in [
             ComboStrategy::Fallback,
             ComboStrategy::RoundRobin,
+            ComboStrategy::Fusion,
             ComboStrategy::Weighted,
+            ComboStrategy::Random,
+            ComboStrategy::StrictRandom,
             ComboStrategy::P2c,
             ComboStrategy::CostOptimized,
+            ComboStrategy::ContextOptimized,
             ComboStrategy::QuotaShare,
             ComboStrategy::ResetAware,
             ComboStrategy::ResetWindow,
@@ -1416,6 +1569,152 @@ mod tests {
         for seed in 0..8 {
             assert_eq!(weighted_order(&list, seed, &signals()), list);
         }
+    }
+
+    #[test]
+    fn random_order_is_deterministic_for_a_seed_and_a_permutation() {
+        let list = models(&["synthetic/a", "synthetic/b", "synthetic/c", "synthetic/d"]);
+        let once = shuffle_order(&list, 42);
+        assert_eq!(
+            once,
+            shuffle_order(&list, 42),
+            "a seed fully determines the shuffle"
+        );
+        assert_eq!(once.len(), list.len(), "shuffling must not drop fallbacks");
+        let mut sorted = once;
+        sorted.sort();
+        let mut baseline = list;
+        baseline.sort();
+        assert_eq!(sorted, baseline, "shuffling must be a permutation");
+    }
+
+    #[test]
+    fn random_varies_across_seeds() {
+        let list = models(&["synthetic/a", "synthetic/b", "synthetic/c"]);
+        let heads: std::collections::BTreeSet<String> = (0..64_u64)
+            .map(|seed| first(&shuffle_order(&list, seed)))
+            .collect();
+        assert!(
+            heads.len() > 1,
+            "a shuffle that always led with one model would be no shuffle: {heads:?}"
+        );
+    }
+
+    #[test]
+    fn random_shuffles_per_request_without_advancing_the_cursor() {
+        let list = models(&["a", "b", "c", "d"]);
+        let rotation = RotationState::new();
+        let mut firsts = Vec::new();
+        for _ in 0..16 {
+            let order = ordered_models(&list, "combo", ComboStrategy::Random, 1, &rotation);
+            assert_eq!(order.len(), list.len(), "a shuffle returns the whole list");
+            let mut sorted = order.clone();
+            sorted.sort();
+            assert_eq!(sorted, list, "a shuffle is a permutation");
+            firsts.push(first(&order));
+        }
+        assert!(
+            firsts.iter().any(|name| name != "a"),
+            "consecutive requests must be able to lead with other models: {firsts:?}"
+        );
+        // None of that consumed the round-robin cursor: a round-robin request
+        // still starts from the configured head.
+        let round_robin = ordered_models(&list, "combo", ComboStrategy::RoundRobin, 1, &rotation);
+        assert_eq!(
+            first(&round_robin),
+            "a",
+            "random must not advance the cursor"
+        );
+    }
+
+    #[test]
+    fn strict_random_deals_every_model_before_repeating() {
+        let list = models(&["a", "b", "c"]);
+        let rotation = RotationState::new();
+        let mut first_cycle = Vec::new();
+        for _ in 0..3 {
+            let order = ordered_models(&list, "combo", ComboStrategy::StrictRandom, 1, &rotation);
+            assert_eq!(order.len(), 3, "a deal returns the whole list");
+            let mut sorted = order.clone();
+            sorted.sort();
+            assert_eq!(sorted, list, "a deal is a permutation");
+            first_cycle.push(first(&order));
+        }
+        first_cycle.sort();
+        first_cycle.dedup();
+        assert_eq!(
+            first_cycle.len(),
+            3,
+            "no model leads twice before every model led once: {first_cycle:?}"
+        );
+        // The deck is exhausted: the next request reshuffles and the fresh cycle
+        // also deals without repeats.
+        let mut second_cycle = Vec::new();
+        for _ in 0..3 {
+            second_cycle.push(first(&ordered_models(
+                &list,
+                "combo",
+                ComboStrategy::StrictRandom,
+                1,
+                &rotation,
+            )));
+        }
+        second_cycle.sort();
+        second_cycle.dedup();
+        assert_eq!(
+            second_cycle.len(),
+            3,
+            "the reshuffled deck deals a fresh full cycle: {second_cycle:?}"
+        );
+    }
+
+    #[test]
+    fn strict_random_decks_are_scoped_to_the_combo() {
+        let list = models(&["a", "b", "c"]);
+        let rotation = RotationState::new();
+        // The first combo deals two cards; the second combo must still start its
+        // own deck, not inherit the half-dealt one.
+        let _ = ordered_models(&list, "first", ComboStrategy::StrictRandom, 1, &rotation);
+        let _ = ordered_models(&list, "first", ComboStrategy::StrictRandom, 1, &rotation);
+        let mut leaders = Vec::new();
+        for _ in 0..3 {
+            leaders.push(first(&ordered_models(
+                &list,
+                "second",
+                ComboStrategy::StrictRandom,
+                1,
+                &rotation,
+            )));
+        }
+        leaders.sort();
+        leaders.dedup();
+        assert_eq!(
+            leaders.len(),
+            3,
+            "a second combo deals from its own deck: {leaders:?}"
+        );
+    }
+
+    #[test]
+    fn strict_random_reshuffles_a_deck_whose_combo_was_edited() {
+        let before = models(&["a", "b", "c"]);
+        let rotation = RotationState::new();
+        let _ = ordered_models(&before, "combo", ComboStrategy::StrictRandom, 1, &rotation);
+        let _ = ordered_models(&before, "combo", ComboStrategy::StrictRandom, 1, &rotation);
+        let after = models(&["x", "y"]);
+        let mut leaders = Vec::new();
+        for _ in 0..2 {
+            let order = ordered_models(&after, "combo", ComboStrategy::StrictRandom, 1, &rotation);
+            assert_eq!(order.len(), 2, "the deal follows the edited list");
+            leaders.push(first(&order));
+        }
+        leaders.sort();
+        leaders.dedup();
+        assert_eq!(
+            leaders.len(),
+            2,
+            "an edited combo reshuffles instead of dealing stale cards: {leaders:?}"
+        );
     }
 
     #[test]
@@ -1547,6 +1846,79 @@ mod tests {
             order,
             models(&["synthetic/healthy", "synthetic/cooling"]),
             "health outranks price, but the cooling model is still a fallback"
+        );
+    }
+
+    #[test]
+    fn context_optimized_orders_by_the_registry_context_length() {
+        // Expectations are read from the same generated table the ordering reads,
+        // so a registry regeneration cannot stale the test: the largest known
+        // window leads, a smaller one follows, and a member the registry does not
+        // list closes the chain as a fallback.
+        let mut by_length: Vec<(String, u64)> = nullrouter_providers::registry::entries()
+            .iter()
+            .flat_map(|entry| {
+                entry.models.iter().filter_map(move |model| {
+                    model
+                        .context_length
+                        .map(|len| (format!("{}/{}", entry.id, model.id), len))
+                })
+            })
+            .collect();
+        by_length.sort_by_key(|(_, len)| *len);
+        let (short_name, short_len) = by_length
+            .first()
+            .cloned()
+            .expect("the registry carries per-model contextLength data");
+        let (long_name, long_len) = by_length
+            .last()
+            .cloned()
+            .expect("the registry carries per-model contextLength data");
+        assert!(
+            long_len > short_len,
+            "the registry must carry two different contextLengths"
+        );
+        let order = ordered_with(
+            &models(&[
+                short_name.as_str(),
+                "synthetic/unlisted",
+                long_name.as_str(),
+            ]),
+            "combo",
+            ComboStrategy::ContextOptimized,
+            1,
+            &RotationState::new(),
+            &signals(),
+            &RequestFeatures::default(),
+        );
+        assert_eq!(
+            order,
+            models(&[
+                long_name.as_str(),
+                short_name.as_str(),
+                "synthetic/unlisted"
+            ]),
+            "largest window first; the unlisted member stays as a fallback"
+        );
+    }
+
+    #[test]
+    fn context_optimized_breaks_ties_with_the_configured_order() {
+        // Two members the registry does not list read as zero-length: equal keys
+        // keep the operator's own order.
+        let list = models(&["synthetic/b", "synthetic/a"]);
+        let order = ordered_with(
+            &list,
+            "combo",
+            ComboStrategy::ContextOptimized,
+            1,
+            &RotationState::new(),
+            &signals(),
+            &RequestFeatures::default(),
+        );
+        assert_eq!(
+            order, list,
+            "unknown windows tie and keep the configured order"
         );
     }
 
@@ -1721,13 +2093,16 @@ mod tests {
 
     #[test]
     fn strategy_names_stay_in_sync_with_the_settings_table() {
-        let declared: [(ComboStrategy, &str); 12] = [
+        let declared: [(ComboStrategy, &str); 15] = [
             (ComboStrategy::Fallback, "fallback"),
             (ComboStrategy::RoundRobin, "round-robin"),
             (ComboStrategy::Fusion, "fusion"),
             (ComboStrategy::Weighted, "weighted"),
+            (ComboStrategy::Random, "random"),
+            (ComboStrategy::StrictRandom, "strict-random"),
             (ComboStrategy::P2c, "p2c"),
             (ComboStrategy::CostOptimized, "cost-optimized"),
+            (ComboStrategy::ContextOptimized, "context-optimized"),
             (ComboStrategy::QuotaShare, "quota-share"),
             (ComboStrategy::Auto, "auto"),
             (ComboStrategy::Capacity, "capacity"),
