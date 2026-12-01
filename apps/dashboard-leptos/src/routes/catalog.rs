@@ -12,7 +12,7 @@ use crate::t;
 use crate::api::{Hydrate, load};
 use crate::ui::{
     Badge, BadgeVariant, Card, CardContent, CardHeader, CardTitle, EmptyState, IconName, PageBody,
-    PageHeader, Panel, StatusDot, StatusTone, Tabs,
+    PageHeader, Panel, Tabs,
 };
 
 /// One upstream and every path the gateway routes to it.
@@ -42,21 +42,7 @@ struct RouteCatalog {
     families: Vec<RouteFamily>,
 }
 
-/// Connection counts for one provider, as the catalogue reports them.
-#[derive(Clone, Debug, Default, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProviderStatus {
-    #[serde(default)]
-    connected: u32,
-    #[serde(default)]
-    error: u32,
-    #[serde(default)]
-    total: u32,
-    /// The router's own one-word verdict, e.g. `Idle`.
-    #[serde(default)]
-    health: String,
-}
-
+/// Identity for one provider, as the catalogue reports it.
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProviderCard {
@@ -71,8 +57,6 @@ struct ProviderCard {
     /// A colour the catalogue publishes for the provider. Checked before it reaches an attribute.
     #[serde(default)]
     accent: String,
-    #[serde(default)]
-    status: ProviderStatus,
 }
 
 /// `GET /api/catalog/providers` also carries `models` and `openaiModels`. Both are read by the
@@ -255,26 +239,10 @@ fn Providers(rows: Vec<ProviderCard>) -> impl IntoView {
 
 #[component]
 fn Provider(card: ProviderCard) -> impl IntoView {
-    let locale = crate::i18n::use_locale();
-    let status = card.status;
-    let counts = format!("{}/{}", status.connected, status.total);
     let name = card.name.clone();
     let id = card.id.clone();
     let description = card.description.clone();
     let auth = card.auth_label.clone();
-    // The router's own wording, not a verdict re-derived here from the counts: if the two ever disagree,
-    // showing the router's is what makes that visible.
-    let health = status.health.clone();
-    let connected = format!("{} {counts}", locale.get("catalog.connected"));
-    let errored =
-        (status.error > 0).then(|| format!("{} {}", locale.get("catalog.errored"), status.error));
-    let tone = if status.error > 0 {
-        StatusTone::Destructive
-    } else if status.connected > 0 {
-        StatusTone::Success
-    } else {
-        StatusTone::Muted
-    };
 
     view! {
         <li class="flex flex-col gap-2 rounded-xl border border-border bg-card p-4 shadow-xs">
@@ -288,12 +256,7 @@ fn Provider(card: ProviderCard) -> impl IntoView {
             <p class="line-clamp-2 min-h-8 text-xs leading-relaxed text-muted-foreground">
                 {description}
             </p>
-            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                <StatusDot label=health tone=tone />
-                <span class="text-muted-foreground">{connected}</span>
-                {errored.map(|text| view! { <span class="text-destructive">{text}</span> })}
-                <Badge variant=BadgeVariant::Outline class="ml-auto">{auth}</Badge>
-            </div>
+            <Badge variant=BadgeVariant::Outline>{auth}</Badge>
         </li>
     }
 }
@@ -346,8 +309,9 @@ mod tests {
         "upstream":"nullrouter-api","gatewayPrefix":"/api","sourcePrefix":"/api",
         "routes":["/api/health","/api/settings"]}]}"#;
 
-    /// Captured from `GET /api/catalog/providers`. Kept whole, including the two keys this panel
-    /// does not read, so a decoder that started refusing unknown fields fails here.
+    /// Captured from `GET /api/catalog/providers`. Kept whole, including the keys this panel
+    /// does not read (`status`, `models`, `openaiModels`), so a decoder that started refusing
+    /// unknown fields fails here.
     // `r##` rather than `r#`: the accent's `"#` would otherwise close the literal mid-string.
     const LIVE_PROVIDERS: &str = r##"{"providers":[{"id":"claude","name":"Claude",
         "description":"OAuth-ready reference","authLabel":"Contract","accent":"#d97757",
@@ -370,7 +334,6 @@ mod tests {
         let card = parsed.providers.first().expect("one provider");
         assert_eq!(card.name, "Claude");
         assert_eq!(card.auth_label, "Contract");
-        assert_eq!(card.status.health, "Idle");
     }
 
     #[test]

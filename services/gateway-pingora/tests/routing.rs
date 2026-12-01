@@ -1,16 +1,11 @@
 use nullrouter_gateway::{GatewayConfig, RouteKind};
 
 #[test]
-fn route_for_path_selects_catalog_when_path_is_catalog_or_state_api() {
+fn route_for_path_selects_catalog_for_catalog_api() {
     // Given: the gateway has the default internal upstream map.
     let config = GatewayConfig::default();
 
-    for path in [
-        "/api/catalog",
-        "/api/catalog/providers",
-        "/api/state",
-        "/api/state/runtime",
-    ] {
+    for path in ["/api/catalog", "/api/catalog/providers"] {
         // When: a catalog-owned public API path is routed.
         let route = config.route_for_path(path);
 
@@ -113,6 +108,11 @@ fn route_for_path_selects_api_for_remaining_api_paths() {
         "/api/pricing",
         "/api/catalogue",
         "/api/states",
+        // Not a catalog route: the /api/state/{settings,keys,usage} fixture surface
+        // was removed with the fixtures themselves. It falls through to nullrouter-api
+        // like any other unknown /api subpath, and answers 404 there.
+        "/api/state",
+        "/api/state/runtime",
         "/api/providers/client",
         "/api/providers/openai/models",
         "/api/providers/openai/test",

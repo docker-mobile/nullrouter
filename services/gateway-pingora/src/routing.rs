@@ -92,10 +92,7 @@ fn is_runtime_path(path: &str) -> bool {
 }
 
 fn is_catalog_path(path: &str) -> bool {
-    path == "/api/catalog"
-        || path.starts_with("/api/catalog/")
-        || path == "/api/state"
-        || path.starts_with("/api/state/")
+    path == "/api/catalog" || path.starts_with("/api/catalog/")
 }
 
 fn is_state_path(path: &str) -> bool {

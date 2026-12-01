@@ -2,7 +2,6 @@ mod catalog;
 mod provider_inventory;
 mod route_inventory;
 mod routes;
-mod state;
 
 pub use routes::configure;
 

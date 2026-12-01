@@ -1,4 +1,4 @@
-use crate::catalog::{DashboardModel, ModelCapabilities, OpenAiModel, Provider, ProviderStatus};
+use crate::catalog::{DashboardModel, ModelCapabilities, OpenAiModel, Provider};
 
 pub(crate) const PROVIDERS: [Provider; 8] = [
     Provider {
@@ -7,7 +7,6 @@ pub(crate) const PROVIDERS: [Provider; 8] = [
         description: "OAuth-ready reference",
         auth_label: "Contract",
         accent: "#d97757",
-        status: IDLE,
     },
     Provider {
         id: "codex",
@@ -15,7 +14,6 @@ pub(crate) const PROVIDERS: [Provider; 8] = [
         description: "Token import reference",
         auth_label: "Contract",
         accent: "#38bdf8",
-        status: IDLE,
     },
     Provider {
         id: "cursor",
@@ -23,7 +21,6 @@ pub(crate) const PROVIDERS: [Provider; 8] = [
         description: "Composer routing reference",
         auth_label: "Contract",
         accent: "#8b5cf6",
-        status: IDLE,
     },
     Provider {
         id: "cline",
@@ -31,7 +28,6 @@ pub(crate) const PROVIDERS: [Provider; 8] = [
         description: "CLI bridge reference",
         auth_label: "Contract",
         accent: "#22c55e",
-        status: IDLE,
     },
     Provider {
         id: "openai",
@@ -39,7 +35,6 @@ pub(crate) const PROVIDERS: [Provider; 8] = [
         description: "Custom base URLs, OpenAI chat, and responses format.",
         auth_label: "API key",
         accent: "#10b981",
-        status: IDLE,
     },
     Provider {
         id: "anthropic",
@@ -47,7 +42,6 @@ pub(crate) const PROVIDERS: [Provider; 8] = [
         description: "Claude-format upstreams with model mapping.",
         auth_label: "API key",
         accent: "#f59e0b",
-        status: IDLE,
     },
     Provider {
         id: "gemini",
@@ -55,7 +49,6 @@ pub(crate) const PROVIDERS: [Provider; 8] = [
         description: "Google model bridge with native schema translation.",
         auth_label: "API key",
         accent: "#60a5fa",
-        status: DEGRADED,
     },
     Provider {
         id: "openrouter",
@@ -63,7 +56,6 @@ pub(crate) const PROVIDERS: [Provider; 8] = [
         description: "OpenAI-compatible aggregation for fallback routing.",
         auth_label: "API key",
         accent: "#e56a4a",
-        status: IDLE,
     },
 ];
 
@@ -150,20 +142,6 @@ pub(crate) const OPENAI_MODELS: [OpenAiModel; 6] = [
         owned_by: "opencode",
     },
 ];
-
-const IDLE: ProviderStatus = ProviderStatus {
-    connected: 0,
-    error: 0,
-    total: 0,
-    health: "Idle",
-};
-
-const DEGRADED: ProviderStatus = ProviderStatus {
-    connected: 0,
-    error: 1,
-    total: 1,
-    health: "Needs attention",
-};
 
 const CAPS_DEFAULT: ModelCapabilities = ModelCapabilities {
     vision: false,

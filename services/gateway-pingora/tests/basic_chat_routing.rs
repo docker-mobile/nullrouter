@@ -58,7 +58,6 @@ fn state_and_catalog_routes_keep_existing_owners() {
     for (path, expected) in [
         ("/api/catalog", RouteKind::Catalog),
         ("/api/catalog/providers", RouteKind::Catalog),
-        ("/api/state", RouteKind::Catalog),
         ("/api/keys", RouteKind::State),
         ("/api/providers", RouteKind::State),
     ] {

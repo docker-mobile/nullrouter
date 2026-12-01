@@ -37,15 +37,6 @@ pub(crate) struct Provider {
     pub(crate) description: &'static str,
     pub(crate) auth_label: &'static str,
     pub(crate) accent: &'static str,
-    pub(crate) status: ProviderStatus,
-}
-
-#[derive(Debug, Clone, Copy, Serialize)]
-pub(crate) struct ProviderStatus {
-    pub(crate) connected: u8,
-    pub(crate) error: u8,
-    pub(crate) total: u8,
-    pub(crate) health: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
