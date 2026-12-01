@@ -249,7 +249,7 @@ fn Metric(
     #[prop(optional, into)] accent: Option<bool>,
 ) -> impl IntoView {
     let value_class = if accent.unwrap_or(false) {
-        "mt-1 font-display text-2xl font-semibold tracking-tight tabular-nums text-foreground nr-value-flash"
+        "mt-1 font-mono text-2xl font-semibold tracking-tight tabular-nums text-foreground nr-value-flash"
     } else {
         "mt-1 font-mono text-lg font-medium tracking-tight tabular-nums text-foreground"
     };

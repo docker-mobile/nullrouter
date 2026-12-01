@@ -399,7 +399,7 @@ fn EndpointBody(settings: ReadSignal<Hydrate<SettingsView>>) -> impl IntoView {
             <EndpointRow label="Base URL" value=base toasts=toasts />
             <EndpointRow label="Chat endpoint" value=chat toasts=toasts />
         </div>
-        <p class="mt-3 text-xs text-muted-foreground">
+        <p class="mt-3 text-[0.6875rem] text-muted-foreground">
             "Authentication: " {move || auth.get()}
         </p>
     }
@@ -500,12 +500,19 @@ fn Lane(
                     {count}
                 </span>
             </div>
-            <ul class="mt-2 space-y-0.5">
-                {names
-                    .into_iter()
-                    .map(|name| view! { <li class="truncate font-mono text-[0.6875rem] text-muted-foreground">{name}</li> })
-                    .collect_view()}
-            </ul>
+            {if count == 0 {
+                view! { <p class="mt-2 text-sm text-muted-foreground">"No entries yet."</p> }.into_any()
+            } else {
+                view! {
+                    <ul class="mt-2 space-y-0.5">
+                        {names
+                            .into_iter()
+                            .map(|name| view! { <li class="truncate font-mono text-[0.6875rem] text-muted-foreground">{name}</li> })
+                            .collect_view()}
+                    </ul>
+                }
+                    .into_any()
+            }}
         </div>
     }
 }
@@ -674,7 +681,7 @@ fn VersionBody(data: VersionResponse) -> impl IntoView {
 
     view! {
         <div class="space-y-2">
-            <p class="font-mono text-2xl font-semibold tracking-tight">{current}</p>
+            <p class="font-mono text-2xl font-semibold tracking-tight tabular-nums">{current}</p>
             {if has_update {
                 let target = latest.unwrap_or_default();
                 view! {

@@ -47,7 +47,7 @@ pub fn FreeTiers() -> impl IntoView {
                         <Icon name=IconName::Sparkles class="size-4 text-muted-foreground" />
                     </CardHeader>
                     <CardContent>
-                        <p class="font-mono text-4xl font-semibold tracking-tight">
+                        <p class="font-sans text-4xl font-semibold tracking-tight">
                             {HEADLINE_TOKENS_PER_MO}
                         </p>
                         <p class="mt-1 text-sm text-muted-foreground">
@@ -61,7 +61,7 @@ pub fn FreeTiers() -> impl IntoView {
                         <CardTitle>{t!("free_tiers.first_month")}</CardTitle>
                     </CardHeader>
                     <CardContent>
-                        <p class="font-mono text-4xl font-semibold tracking-tight">
+                        <p class="font-sans text-4xl font-semibold tracking-tight">
                             {FIRST_MONTH_TOKENS}
                         </p>
                         <p class="mt-1 text-sm text-muted-foreground">{t!("free_tiers.with_credits")}</p>
