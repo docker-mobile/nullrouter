@@ -16,6 +16,8 @@ WorkingDirectory=/root/nullrouter
 # and makes nullrouter-auth refuse to boot on the dev password or an ephemeral
 # session secret -- credentials must be provisioned before the stack starts.
 Environment=NULLROUTER_ENV=production
+# systemd does not read ~/.profile, so the rust toolchain path is explicit.
+Environment=PATH=/root/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 # Provider keys, dashboard accounts and usage history live here. Outside the
 # worktree on purpose: a git clean/checkout/branch switch can never delete or
 # roll back live state, and the tracked template in the repo can never carry
