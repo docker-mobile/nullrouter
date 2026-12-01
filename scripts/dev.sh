@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Live-development launcher: builds once, starts all services in dependency order,
-# then rebuilds + restarts them whenever Rust source changes.
+# then rebuilds + restarts them whenever Rust source changes. `--no-watch` skips
+# the rebuild+restart watcher and keeps the first boot's processes until they exit.
 #
 # Logs land in .dev-logs/, state in $NULLROUTER_STATE_FILE (kept outside the dev
 # loop so a restart never loses provider credentials or usage history).
@@ -14,6 +15,35 @@ cd "$(dirname "$0")/.."
 export NULLROUTER_BASE_PORT NULLROUTER_STATE_FILE
 # A PORT inherited from a PaaS shim would collapse all services onto one port.
 unset PORT
+
+usage() {
+    cat <<'EOF'
+usage: scripts/dev.sh [--no-watch]
+
+  --no-watch  build and start once, then stop watching: source changes do not
+              rebuild or restart anything (for runs behind a tunnel)
+EOF
+}
+
+# --no-watch skips the rebuild+restart watcher at the bottom of the script:
+# behind a tunnel, source changes must never restart the public edge.
+NO_WATCH=0
+while (($# > 0)); do
+    case "$1" in
+        --no-watch)
+            NO_WATCH=1
+            ;;
+        --help | -h)
+            usage
+            exit 0
+            ;;
+        *)
+            printf 'scripts/dev.sh: unknown option %s - try --help\n' "$1" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
 
 LOG_DIR="$PWD/.dev-logs"
 mkdir -p "$LOG_DIR"
@@ -144,6 +174,17 @@ trap cleanup EXIT INT TERM
 build_wasm
 build_native
 start_all
+
+# --no-watch: behind a tunnel, source changes must never restart the public edge.
+# The watcher below rebuilds and restarts every service on save, which drops live
+# sessions and streams mid-request -- so when the flag is set, stop here: stay on
+# the started processes until they exit, then leave, skipping the watcher entirely.
+if ((NO_WATCH)); then
+    wait
+    log "all services exited"
+    PIDS=()
+    exit 0
+fi
 
 # Debounce bursts (cargo fmt touching 20 files, git checkout, etc.) into one rebuild.
 on_change() {

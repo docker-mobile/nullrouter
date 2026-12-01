@@ -1,0 +1,31 @@
+# Machine-level tunnel durability for the public edge: this unit is independent
+# of the NullRouter stack on purpose. It boots with the machine and restarts on
+# failure even while the stack is down, so an origin outage reads as an error
+# page, never as a dead hostname. The ingress rules (origin 127.0.0.1:20128,
+# the public edge on base+0) live in the tunnel's remote config in the
+# Cloudflare dashboard, keyed by the token below.
+
+[Unit]
+Description=Cloudflare Tunnel for the NullRouter public edge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+# The tunnel token is a credential. It lives only in the env file below (one
+# line: TUNNEL_TOKEN=eyJ...), which sits outside the worktree so git never sees
+# it -- never in this unit, never anywhere committed. Create that file with
+# mode 600 before enabling the unit; a missing file fails the boot loudly,
+# which is the point: a tunnel without a token must not silently not run.
+EnvironmentFile=/root/nullrouter-data/cloudflared.env
+# ${TUNNEL_TOKEN} is expanded by systemd from the EnvironmentFile above, as a
+# single argument; the token itself never appears in this file.
+ExecStart=/usr/local/bin/cloudflared tunnel run --token ${TUNNEL_TOKEN}
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

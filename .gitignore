@@ -49,6 +49,10 @@ credentials.json
 secrets.*
 
 # ---- Local runtime state ----
+# nullrouter-state.json is the LIVE state (provider keys, dashboard accounts,
+# usage history): it is never committed. The tracked copy is a seeded template
+# only; real deployments point NULLROUTER_STATE_FILE outside the worktree.
+nullrouter-state.json
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm

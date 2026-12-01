@@ -1,0 +1,41 @@
+# Production unit: the release stack under the same launcher the "try it" path
+# uses. Counterpart of nullrouter-dev.service (debug + hot reload) -- the two
+# share one port table, so only one of them can be enabled at a time.
+
+[Unit]
+Description=NullRouter production stack
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/nullrouter
+# Arms the auth production guards: NULLROUTER_ENV=production makes the session
+# cookie Secure by default (AUTH_COOKIE_SECURE can still override either way)
+# and makes nullrouter-auth refuse to boot on the dev password or an ephemeral
+# session secret -- credentials must be provisioned before the stack starts.
+Environment=NULLROUTER_ENV=production
+# Provider keys, dashboard accounts and usage history live here. Outside the
+# worktree on purpose: a git clean/checkout/branch switch can never delete or
+# roll back live state, and the tracked template in the repo can never carry
+# real keys.
+Environment=NULLROUTER_STATE_FILE=/root/nullrouter-data/state.json
+# The whole port table derives from this one value (gateway base+0 .. auth
+# base+7); the tunnel unit points at the public edge on base+0.
+Environment=NULLROUTER_BASE_PORT=20128
+# Same level as the dev unit: service logs go through logship to the journal.
+Environment=RUST_LOG=info
+# The release launcher: builds when needed, starts all eight services in
+# dependency order, waits for the gateway, and tears the set down on SIGTERM
+# or failure. It carries no hot-reload watcher -- behind a tunnel, source
+# changes must never restart the public edge; redeploy deliberately instead.
+ExecStart=/root/nullrouter/run.sh
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65535
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
