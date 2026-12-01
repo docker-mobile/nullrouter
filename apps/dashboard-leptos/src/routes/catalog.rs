@@ -308,14 +308,20 @@ fn Provider(card: ProviderCard) -> impl IntoView {
 fn Swatch(accent: String) -> impl IntoView {
     hex_colour(&accent).map_or_else(
         || {
-            view! { <span class="size-2.5 rounded-full shrink-0 bg-muted-foreground/40" /> }
-                .into_any()
+            view! {
+                <span
+                    class="size-2.5 rounded-full shrink-0 bg-muted-foreground/40"
+                    aria-hidden="true"
+                />
+            }
+            .into_any()
         },
         |colour| {
             view! {
                 <span
                     class="size-2.5 rounded-full shrink-0"
                     style=format!("background-color:{colour}")
+                    aria-hidden="true"
                 />
             }
             .into_any()

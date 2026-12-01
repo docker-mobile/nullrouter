@@ -150,6 +150,11 @@
   --font-display: var(--font-display);
   --font-mono: var(--font-mono);
 
+  /* Type scale: the two sizes roles hand-rolled as arbitrary values. Named utilities
+   * (`text-caption`, `text-lead`) come from these. */
+  --text-caption: 0.6875rem;
+  --text-lead: 0.9375rem;
+
   /* Motion tokens. Named utilities (`duration-fast`, `ease-out-quart`) come from these. */
   --duration-fast: var(--nr-duration-fast);
   --duration-base: var(--nr-duration-base);

@@ -54,7 +54,7 @@ pub fn TableHeaderCell(
          uppercase tracking-wider text-muted-foreground {}",
         class.unwrap_or_default(),
     );
-    view! { <th class=class>{children.map(|children| children())}</th> }
+    view! { <th class=class scope="col">{children.map(|children| children())}</th> }
 }
 
 /// A row. Hover is enabled by default because a hoverable row is what signals "this is a record".
@@ -107,7 +107,7 @@ pub fn TableEmpty(
                         .filter(|text| !text.trim().is_empty())
                         .map(|text| {
                             view! {
-                                <p class="mx-auto mt-1 max-w-md text-xs leading-relaxed text-muted-foreground/80">
+                                <p class="mx-auto mt-1 max-w-md text-xs leading-relaxed text-muted-foreground">
                                     {text}
                                 </p>
                             }
