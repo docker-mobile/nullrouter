@@ -68,17 +68,6 @@ where
     sse_response(status, format!("data: {payload}\n\ndata: [DONE]\n\n"))
 }
 
-pub(super) fn sse_event_json<T>(status: StatusCode, event: &'static str, body: &T) -> HttpResponse
-where
-    T: Serialize,
-{
-    let payload = serialize_sse_payload(body);
-    sse_response(
-        status,
-        format!("event: {event}\ndata: {payload}\n\ndata: [DONE]\n\n"),
-    )
-}
-
 fn serialize_sse_payload<T>(body: &T) -> String
 where
     T: Serialize,

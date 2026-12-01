@@ -30,31 +30,6 @@ pub fn configure(config: &mut web::ServiceConfig) {
         )
         .service(
             web::resource("/api/providers/client").route(web::get().to(handlers::providers_client)),
-        )
-        .service(
-            web::resource("/v1")
-                .route(web::get().to(handlers::openai_models))
-                .route(web::method(actix_web::http::Method::OPTIONS).to(handlers::no_content)),
-        )
-        .service(
-            web::resource("/v1/models")
-                .route(web::get().to(handlers::openai_models))
-                .route(web::method(actix_web::http::Method::OPTIONS).to(handlers::no_content)),
-        )
-        .service(
-            web::resource("/v1/chat/completions")
-                .route(web::post().to(handlers::chat_completions))
-                .route(web::method(actix_web::http::Method::OPTIONS).to(handlers::no_content)),
-        )
-        .service(
-            web::resource("/v1/responses")
-                .route(web::post().to(handlers::responses_endpoint))
-                .route(web::method(actix_web::http::Method::OPTIONS).to(handlers::no_content)),
-        )
-        .service(
-            web::resource("/v1/messages")
-                .route(web::post().to(handlers::messages))
-                .route(web::method(actix_web::http::Method::OPTIONS).to(handlers::no_content)),
         );
     provider_tools::configure(config);
     providers::configure(config);

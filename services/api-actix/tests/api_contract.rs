@@ -81,28 +81,6 @@ async fn auth_status_is_not_owned_by_api_service() -> TestResult {
 }
 
 #[actix_rt::test]
-async fn models_are_openai_compatible_when_requested() -> TestResult {
-    let (status, json) = get_json("/v1/models").await?;
-
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(field(&json, "object")?, "list");
-    let models = field(&json, "data")?
-        .as_array()
-        .ok_or_else(|| test_error("models data is an array"))?;
-    let first_model = models
-        .first()
-        .ok_or_else(|| test_error("static model list is not empty"))?;
-    assert_eq!(field(first_model, "object")?, "model");
-    assert!(
-        field(first_model, "id")?
-            .as_str()
-            .is_some_and(|id| id.contains('/'))
-    );
-    assert!(field(first_model, "owned_by")?.is_string());
-    Ok(())
-}
-
-#[actix_rt::test]
 async fn chat_rejects_missing_model_when_body_is_empty_object() -> TestResult {
     let app = test::init_service(
         App::new()
@@ -114,7 +92,7 @@ async fn chat_rejects_missing_model_when_body_is_empty_object() -> TestResult {
     )
     .await;
     let req = test::TestRequest::post()
-        .uri("/v1/chat/completions")
+        .uri("/api/dashboard/chat/completions")
         .insert_header((header::CONTENT_TYPE, "application/json"))
         .set_payload("{}")
         .to_request();
@@ -146,7 +124,7 @@ async fn chat_rejects_invalid_json_with_structured_error() -> TestResult {
     )
     .await;
     let req = test::TestRequest::post()
-        .uri("/v1/chat/completions")
+        .uri("/api/dashboard/chat/completions")
         .insert_header((header::CONTENT_TYPE, "application/json"))
         .set_payload("{")
         .to_request();
@@ -178,7 +156,7 @@ async fn valid_chat_request_returns_explicit_provider_execution_stub() -> TestRe
     )
     .await;
     let req = test::TestRequest::post()
-        .uri("/v1/chat/completions")
+        .uri("/api/dashboard/chat/completions")
         .insert_header((header::CONTENT_TYPE, "application/json"))
         .set_payload(r#"{"model":"openai/gpt-5","messages":[],"stream":false}"#)
         .to_request();
@@ -209,7 +187,7 @@ async fn streaming_chat_request_returns_sse_error_frame() -> TestResult {
     )
     .await;
     let req = test::TestRequest::post()
-        .uri("/v1/chat/completions")
+        .uri("/api/dashboard/chat/completions")
         .insert_header((header::CONTENT_TYPE, "application/json"))
         .set_payload(r#"{"model":"openai/gpt-5","messages":[],"stream":true}"#)
         .to_request();
@@ -229,38 +207,6 @@ async fn streaming_chat_request_returns_sse_error_frame() -> TestResult {
     assert!(text.contains("data: {\"error\""));
     assert!(text.contains("\"provider_execution_unimplemented\""));
     assert!(text.ends_with("data: [DONE]\n\n"));
-    Ok(())
-}
-
-#[actix_rt::test]
-async fn streaming_responses_and_messages_share_sse_entrypoint() -> TestResult {
-    for uri in ["/v1/responses", "/v1/messages"] {
-        let app = test::init_service(
-            App::new()
-                .app_data(web::Data::new(app_config()))
-                .app_data(web::Data::new(StateClient::new(UNREACHABLE_STATE_ADDR)))
-                .app_data(web::Data::new(RuntimeClient::new(UNREACHABLE_STATE_ADDR)))
-                .configure(configure),
-        )
-        .await;
-        let req = test::TestRequest::post()
-            .uri(uri)
-            .insert_header((header::CONTENT_TYPE, "application/json"))
-            .set_payload(r#"{"model":"openai/gpt-5","messages":[],"stream":true}"#)
-            .to_request();
-
-        let res = test::call_service(&app, req).await;
-
-        assert_eq!(res.status(), StatusCode::NOT_IMPLEMENTED, "{uri}");
-        assert_eq!(
-            res.headers()
-                .get(header::CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok())
-                .map(|value| value.starts_with("text/event-stream")),
-            Some(true),
-            "{uri}"
-        );
-    }
     Ok(())
 }
 
