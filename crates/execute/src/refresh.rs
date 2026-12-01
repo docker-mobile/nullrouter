@@ -528,7 +528,11 @@ impl RefreshCache {
     /// every later caller on the same token awaits the same lock, then re-reads
     /// `entries` instead of spending the refresh token in parallel. Callers hold
     /// an `Arc` clone, so bounding the map never breaks an in-flight caller.
-    pub(crate) fn inflight(&self, provider: &str, refresh_token: &str) -> Arc<tokio::sync::Mutex<()>> {
+    pub(crate) fn inflight(
+        &self,
+        provider: &str,
+        refresh_token: &str,
+    ) -> Arc<tokio::sync::Mutex<()>> {
         let key = Self::key(provider, refresh_token);
         let Ok(mut map) = self.inflight.lock() else {
             // A poisoned map must not deadlock the refresh: a fresh lock still

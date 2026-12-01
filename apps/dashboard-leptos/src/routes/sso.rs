@@ -206,9 +206,7 @@ fn OidcForm(data: SettingsView, reload: impl Fn() + Copy + 'static + Send + Sync
         };
         submit_reporting(
             set_save,
-            move || async move {
-                request_detailed(Method::Put, "/api/settings", Some(&encoded)).await
-            },
+            move || async move { request_detailed(Method::Put, "/api/settings", Some(&encoded)).await },
             move |_| {
                 set_secret.set(String::new());
                 reload();
@@ -405,9 +403,7 @@ fn SamlForm(data: SettingsView, reload: impl Fn() + Copy + 'static + Send + Sync
         };
         submit_reporting(
             set_save,
-            move || async move {
-                request_detailed(Method::Put, "/api/settings", Some(&encoded)).await
-            },
+            move || async move { request_detailed(Method::Put, "/api/settings", Some(&encoded)).await },
             move |_| {
                 set_cert.set(String::new());
                 reload();

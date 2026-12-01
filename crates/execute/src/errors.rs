@@ -208,7 +208,9 @@ pub fn check_fallback_error(status: u16, error_text: &str, backoff_level: u32) -
     // cannot help: the error returns to the client without rotating accounts or
     // locking any of them. Text rules above still win, so a rate limit that a
     // provider mislabels as 400 keeps its backoff.
-    if FATAL_NEEDLES.iter().any(|needle| !lowered.is_empty() && lowered.contains(needle))
+    if FATAL_NEEDLES
+        .iter()
+        .any(|needle| !lowered.is_empty() && lowered.contains(needle))
         || FATAL_STATUSES.contains(&status)
     {
         return FallbackDecision {
@@ -387,7 +389,10 @@ mod tests {
     #[test]
     fn a_client_caused_refusal_returns_without_falling_back() {
         let decision = check_fallback_error(400, "messages: at least one message is required", 0);
-        assert!(!decision.should_fallback, "a malformed body recurs on every model");
+        assert!(
+            !decision.should_fallback,
+            "a malformed body recurs on every model"
+        );
         assert_eq!(decision.cooldown_ms, 0);
         assert_eq!(decision.new_backoff_level, None);
 
@@ -395,7 +400,10 @@ mod tests {
         assert!(!bare.should_fallback, "a bare 400 is the same class");
 
         let mislabeled = check_fallback_error(400, "rate limit exceeded", 0);
-        assert!(mislabeled.should_fallback, "text rules win over the fatal status");
+        assert!(
+            mislabeled.should_fallback,
+            "text rules win over the fatal status"
+        );
     }
 
     #[test]

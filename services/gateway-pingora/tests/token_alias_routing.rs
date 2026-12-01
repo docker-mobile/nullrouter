@@ -18,7 +18,11 @@ fn tokenized_alias_splits_the_key_and_preserves_the_inner_path() {
             "sk_9router_abc",
             "/v1beta/models",
         ),
-        ("/v/key/api/v1/chat/completions", "key", "/api/v1/chat/completions"),
+        (
+            "/v/key/api/v1/chat/completions",
+            "key",
+            "/api/v1/chat/completions",
+        ),
         ("/v/sk_9router_abc/v1", "sk_9router_abc", "/v1"),
     ] {
         // When: the alias path is split into its key and inner path.
@@ -53,7 +57,12 @@ fn tokenized_alias_routes_to_the_upstream_the_inner_path_maps_to() {
     // Given: the default gateway configuration.
     let config = GatewayConfig::default();
 
-    for inner in ["/v1/chat/completions", "/v1beta/models", "/api/v1/models", "/v1"] {
+    for inner in [
+        "/v1/chat/completions",
+        "/v1beta/models",
+        "/api/v1/models",
+        "/v1",
+    ] {
         // When: an alias inner path is resolved.
         let route = config.alias_route_for(inner);
 
@@ -117,5 +126,8 @@ fn tokenized_alias_key_round_trip_is_independent_of_the_enforcement_flag() {
     // Then: the header path stays open exactly as today while the alias still demands a
     // validated key.
     assert_eq!(header_path, AccessRequirement::Public);
-    assert_eq!(alias_requirement.decision(AuthorizationState::Denied), AccessDecision::Unauthorized);
+    assert_eq!(
+        alias_requirement.decision(AuthorizationState::Denied),
+        AccessDecision::Unauthorized
+    );
 }
