@@ -42,8 +42,8 @@ To quickly verify your local NullRouter instance:
 # Gateway Health Check
 curl -I http://localhost:20128/api/health
 
-# Verify Loaded Provider Count
-curl -s http://localhost:20128/api/state | jq '.connections | length'
+# Verify API usage counters
+curl -s http://localhost:20129/api/usage/stats | jq '{totalRequests, active: (.activeRequests | length)}'
 
 # Test Chat Completion
 curl -s http://localhost:20128/v1/chat/completions \

@@ -274,8 +274,8 @@ Experiencing issues? Run through these quick checks:
 # 1. Check if the gateway is running and listening on port 20128
 curl -I http://localhost:20128/api/health
 
-# 2. Check active provider connections
-curl -s http://localhost:20128/api/state | jq '.connections | length'
+# 2. Check API usage counters (active and total requests)
+curl -s http://localhost:20129/api/usage/stats | jq '{totalRequests, active: (.activeRequests | length)}'
 
 # 3. Test unified model listing
 curl -s http://localhost:20128/v1/models | jq '.data[].id'

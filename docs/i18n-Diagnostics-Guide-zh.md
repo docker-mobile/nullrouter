@@ -13,7 +13,7 @@
 curl -I http://127.0.0.1:20128/api/health
 
 # 步骤 2：检查 Actix 状态服务及当前配置加载状态
-curl -s http://127.0.0.1:20128/api/state | jq .status
+curl -s http://127.0.0.1:20128/api/health
 
 # 步骤 3：检查上游提供商连接池与模型统一目录
 curl -s http://127.0.0.1:20128/v1/models | jq '.data | length'

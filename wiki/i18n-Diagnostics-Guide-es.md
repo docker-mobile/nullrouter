@@ -13,7 +13,7 @@ Ejecuta estos 4 comandos en tu terminal para verificar el estado de los componen
 curl -I http://127.0.0.1:20128/api/health
 
 # Paso 2: Comprobar el estado interno de los microservicios Actix
-curl -s http://127.0.0.1:20128/api/state | jq .status
+curl -s http://127.0.0.1:20128/api/health
 
 # Paso 3: Verificar los proveedores configurados y modelos activos
 curl -s http://127.0.0.1:20128/v1/models | jq '.data | length'

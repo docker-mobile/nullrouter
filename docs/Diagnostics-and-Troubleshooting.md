@@ -15,7 +15,7 @@ Before diving into specific error codes, run this 4-step triage sequence to pinp
         │      curl -I http://127.0.0.1:20128/api/health
         │
         ├─► 2. Internal Microservice Check: Are Actix runtime and state services responsive?
-        │      curl -s http://127.0.0.1:20128/api/state | jq .status
+        │      curl -s http://127.0.0.1:20128/api/health
         │
         ├─► 3. Upstream Provider Connectivity: Can NullRouter reach external AI APIs?
         │      curl -s http://127.0.0.1:20128/v1/models | jq '.data | length'

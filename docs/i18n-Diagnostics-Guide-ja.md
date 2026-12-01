@@ -13,7 +13,7 @@
 curl -I http://127.0.0.1:20128/api/health
 
 # ステップ 2: Actix 状態管理サービスと設定の正常性確認
-curl -s http://127.0.0.1:20128/api/state | jq .status
+curl -s http://127.0.0.1:20128/api/health
 
 # ステップ 3: 有効なプロバイダー接続数とモデル一覧の取得
 curl -s http://127.0.0.1:20128/v1/models | jq '.data | length'

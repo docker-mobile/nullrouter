@@ -13,7 +13,7 @@ Execute estes comandos no terminal para identificar o subsistema com falha:
 curl -I http://127.0.0.1:20128/api/health
 
 # Passo 2: Checar o serviço de estado e configurações
-curl -s http://127.0.0.1:20128/api/state | jq .status
+curl -s http://127.0.0.1:20128/api/health
 
 # Passo 3: Listar modelos ativos e provedores conectados
 curl -s http://127.0.0.1:20128/v1/models | jq '.data | length'

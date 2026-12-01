@@ -13,7 +13,7 @@ Khi gặp lỗi phản hồi hoặc đứt kết nối stream, hãy chạy 4 l�
 curl -I http://127.0.0.1:20128/api/health
 
 # Bước 2: Kiểm tra trạng thái tải cấu hình của dịch vụ State Actix
-curl -s http://127.0.0.1:20128/api/state | jq .status
+curl -s http://127.0.0.1:20128/api/health
 
 # Bước 3: Kiểm tra danh sách mô hình và kết nối nhà cung cấp hoạt động
 curl -s http://127.0.0.1:20128/v1/models | jq '.data | length'
