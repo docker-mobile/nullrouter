@@ -46,7 +46,8 @@ pub(crate) fn token_env(args: &Args) -> Vec<(String, String)> {
 
 /// `tunnel run`, for a named remotely-managed tunnel.
 ///
-/// `--dns-resolver-addrs 1.1.1.1:53` matches upstream. The token is absent by design: it
+/// `--dns-resolver-addrs 1.1.1.1:53` matches upstream and belongs to the `run`
+/// subcommand (the bare `tunnel` command rejects it). The token is absent by design: it
 /// arrives through [`token_env`].
 #[expect(
     clippy::unnecessary_wraps,
@@ -57,9 +58,9 @@ pub(crate) fn named_tunnel_argv(_args: &Args) -> Result<Argv, ArgError> {
     Ok(Argv::new()
         .word("tunnel")
         .flag("--no-autoupdate")
+        .word("run")
         .flag("--dns-resolver-addrs")
-        .word("1.1.1.1:53")
-        .word("run"))
+        .word("1.1.1.1:53"))
 }
 
 /// `tunnel --url http://127.0.0.1:<port>`, for a quick tunnel.
@@ -185,7 +186,8 @@ mod tests {
         let built = named_tunnel_argv(&args).expect("builds");
         let rendered = built.as_slice().join(" ");
 
-        // Upstream: `tunnel run --dns-resolver-addrs 1.1.1.1:53 --token <value>`.
+        // Upstream: `tunnel run --dns-resolver-addrs 1.1.1.1:53 --token <value>`; the
+        // flag belongs to the `run` subcommand, so it is rendered after it.
         assert!(!rendered.contains("eyJhIjoi-secret"), "{rendered}");
         assert!(!rendered.contains("--token"), "{rendered}");
         assert_eq!(
@@ -193,9 +195,9 @@ mod tests {
             [
                 "tunnel",
                 "--no-autoupdate",
+                "run",
                 "--dns-resolver-addrs",
                 "1.1.1.1:53",
-                "run"
             ]
         );
     }
