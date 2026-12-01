@@ -1,5 +1,6 @@
 //! Wire shapes the dashboard reads. Fields are the server's; unknown extras are ignored.
 
+use crate::t;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize)]
@@ -167,6 +168,31 @@ pub struct SettingsView {
     pub saml_attribute_name: String,
     #[serde(default)]
     pub pxpipe_enabled: bool,
+    #[serde(default)]
+    pub pxpipe_auto_install: bool,
+    #[serde(default)]
+    pub pxpipe_min_chars: u64,
+    #[serde(default)]
+    pub pxpipe_timeout_ms: u64,
+    /// Per-combo strategy overrides, keyed by the combo's own name. The combos page owns
+    /// the map and saves it whole (`PUT /api/settings` replaces it whenever the key is
+    /// present); the settings page carries it and links there rather than editing it.
+    #[serde(default)]
+    pub combo_strategies: std::collections::BTreeMap<String, ComboStrategyOverride>,
+    // ── the four routing scalars ──
+    //
+    // `None` on a router whose `/api/settings` predates making them writable. Absence must
+    // stay absence: a defaulted value would read as the router's setting, and a save would
+    // then send it -- the store sets every key that arrives, so a defaulted 0 would
+    // silently rewrite a limit the page never saw.
+    #[serde(default)]
+    pub fallback_strategy: Option<String>,
+    #[serde(default)]
+    pub sticky_round_robin_limit: Option<u32>,
+    #[serde(default)]
+    pub combo_strategy: Option<String>,
+    #[serde(default)]
+    pub combo_sticky_round_robin_limit: Option<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize, Default)]
@@ -235,7 +261,29 @@ pub struct SettingsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outbound_proxy_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub outbound_proxy_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outbound_no_proxy: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pxpipe_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pxpipe_auto_install: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pxpipe_min_chars: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pxpipe_timeout_ms: Option<u64>,
+    // ── routing scalars ──
+    //
+    // Writable on routers whose `/api/settings` carries them; an older router's request
+    // parser ignores unknown keys, so sending them is safe against either build.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_strategy: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sticky_round_robin_limit: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub combo_strategy: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub combo_sticky_round_robin_limit: Option<u32>,
     // ── SSO ──
     //
     // Every field is optional and omitted when unchanged, because the store treats a key being
@@ -260,6 +308,58 @@ pub struct SettingsPatch {
     pub saml_attribute_email: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saml_attribute_name: Option<String>,
+}
+
+/// One combo's stored strategy override, round-tripped whole.
+///
+/// Mirrors the store's `ComboStrategyOverride` field for field. A strategy change must not drop the
+/// fusion tuning an entry already carries, so every field is decoded and re-encoded; `None` fields
+/// are omitted again (`skip_serializing_if`), the same omission the store itself writes.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComboStrategyOverride {
+    /// `fallback`, `round-robin` or `fusion` for this combo alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_strategy: Option<String>,
+    /// Answers needed before stragglers are put on a clock (fusion only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_panel: Option<u32>,
+    /// How long the remaining panel models get once quorum is reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub straggler_grace_ms: Option<u64>,
+    /// Absolute cap on the panel, so one hung model cannot stall the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_hard_timeout_ms: Option<u64>,
+}
+
+/// The combo strategies the runtime parses, as `(value, label)` pairs in spelling order.
+///
+/// One list for the two pages that offer it: the combos page prepends the unset choice
+/// ("follow the router-wide default"), the settings page offers the router-wide default
+/// itself. The first four labels are localized; the rest are plain literals because the
+/// locale catalogue is outside this crate's write scope (`UI-API.md`), and should become
+/// `t!("…")` keys when that tree is open.
+pub fn combo_strategy_options() -> Vec<(String, String)> {
+    vec![
+        ("fallback".to_owned(), t!("combos.strategy_fallback")),
+        ("round-robin".to_owned(), t!("combos.strategy_round_robin")),
+        ("fusion".to_owned(), t!("combos.strategy_fusion")),
+        ("weighted".to_owned(), "Weighted".to_owned()),
+        ("random".to_owned(), "Random".to_owned()),
+        ("strict-random".to_owned(), "Strict random".to_owned()),
+        ("p2c".to_owned(), "P2C".to_owned()),
+        ("cost-optimized".to_owned(), "Cost optimized".to_owned()),
+        (
+            "context-optimized".to_owned(),
+            "Context optimized".to_owned(),
+        ),
+        ("quota-share".to_owned(), "Quota share".to_owned()),
+        ("auto".to_owned(), "Auto".to_owned()),
+        ("capacity".to_owned(), "Capacity".to_owned()),
+        ("reset-aware".to_owned(), "Reset aware".to_owned()),
+        ("reset-window".to_owned(), "Reset window".to_owned()),
+        ("lkgp".to_owned(), "Last known good".to_owned()),
+    ]
 }
 
 /// What a model can do, as the catalogue reports it.
@@ -599,7 +699,7 @@ fn hex_digit(value: u8) -> char {
 mod tests {
     use super::{
         Availability, CombosList, CreateKeyBody, CustomModels, DisabledModels, KeysList,
-        ModelTestResult, ModelsList, UpdateKeyBody, is_valid_combo_name, price_rows,
+        ModelTestResult, ModelsList, SettingsView, UpdateKeyBody, is_valid_combo_name, price_rows,
         timestamp_label, timestamp_label_at,
     };
 
@@ -875,5 +975,75 @@ mod tests {
         .expect("encodes");
         assert!(toggle.contains("\"isActive\":false"), "{toggle}");
         assert!(!toggle.contains("quota"), "{toggle}");
+    }
+
+    /// `GET /api/settings`, in the state service's projection shape, with every persisted
+    /// knob the settings page renders, including the per-combo overrides map.
+    const SETTINGS_BODY: &str = r#"{
+        "requireApiKey": true,
+        "tunnelDashboardAccess": false,
+        "tunnelUrl": "",
+        "tailscaleUrl": "",
+        "outboundProxyEnabled": false,
+        "outboundProxyUrl": "",
+        "outboundNoProxy": "",
+        "oidcIssuerUrl": "",
+        "oidcClientId": "",
+        "oidcClientSecretSet": true,
+        "oidcScopes": "",
+        "oidcLoginLabel": "",
+        "samlEntryPoint": "",
+        "samlIssuer": "",
+        "samlCertSet": false,
+        "samlAttributeEmail": "",
+        "samlAttributeName": "",
+        "pxpipeEnabled": true,
+        "pxpipeAutoInstall": true,
+        "pxpipeMinChars": 25000,
+        "pxpipeTimeoutMs": 15000,
+        "fallbackStrategy": "fill-first",
+        "stickyRoundRobinLimit": 3,
+        "comboStrategy": "fallback",
+        "comboStickyRoundRobinLimit": 1,
+        "comboStrategies": {"fast-pair": {"fallbackStrategy": "fusion", "minPanel": 3}}
+    }"#;
+
+    #[test]
+    fn the_settings_projection_decodes_its_persisted_knobs() {
+        let parsed: SettingsView = serde_json::from_str(SETTINGS_BODY).expect("decodes");
+        assert!(parsed.require_api_key);
+        assert!(parsed.pxpipe_enabled);
+        assert!(parsed.pxpipe_auto_install);
+        assert_eq!(parsed.pxpipe_min_chars, 25_000);
+        assert_eq!(parsed.pxpipe_timeout_ms, 15_000);
+        assert_eq!(parsed.fallback_strategy.as_deref(), Some("fill-first"));
+        assert_eq!(parsed.sticky_round_robin_limit, Some(3));
+        assert_eq!(parsed.combo_strategy.as_deref(), Some("fallback"));
+        assert_eq!(parsed.combo_sticky_round_robin_limit, Some(1));
+        let entry = parsed.combo_strategies.get("fast-pair").expect("entry");
+        assert_eq!(entry.fallback_strategy.as_deref(), Some("fusion"));
+        assert_eq!(entry.min_panel, Some(3));
+    }
+
+    #[test]
+    fn a_settings_projection_without_the_routing_scalars_decodes_to_absence() {
+        // A router whose /api/settings predates the writable scalars sends none of them:
+        // absence must decode to None, not to a default that reads as the router's value
+        // and would then be sent back on save.
+        let parsed: SettingsView = serde_json::from_str(
+            r#"{"requireApiKey":true,"pxpipeEnabled":true,"comboStrategies":{}}"#,
+        )
+        .expect("decodes");
+        assert!(parsed.require_api_key);
+        assert!(parsed.pxpipe_enabled);
+        assert_eq!(
+            parsed.pxpipe_min_chars, 0,
+            "the store always sends the value"
+        );
+        assert_eq!(parsed.fallback_strategy, None);
+        assert_eq!(parsed.sticky_round_robin_limit, None);
+        assert_eq!(parsed.combo_strategy, None);
+        assert_eq!(parsed.combo_sticky_round_robin_limit, None);
+        assert!(parsed.combo_strategies.is_empty());
     }
 }

@@ -21,7 +21,9 @@ use std::collections::BTreeMap;
 use leptos::prelude::*;
 
 use crate::api::{Hydrate, Method, Save, decode, encode, load, request_detailed, submit_reporting};
-use crate::routes::types::{ComboBody, ComboRow, CombosList, is_valid_combo_name, timestamp_label};
+use crate::routes::types::{
+    ComboBody, ComboRow, ComboStrategyOverride, CombosList, is_valid_combo_name, timestamp_label,
+};
 use crate::routes::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardHeader,
     CardTitle, EmptyState, ErrorNote, Field, Icon, IconName, Input, PageBody, PageHeader, Panel,
@@ -484,42 +486,15 @@ fn ModelChips(models: Vec<String>) -> impl IntoView {
     .into_any()
 }
 
-/// Wire spellings of the first three strategies; [`strategy_options`] lists all fifteen.
-const STRATEGY_FALLBACK: &str = "fallback";
-const STRATEGY_ROUND_ROBIN: &str = "round-robin";
-const STRATEGY_FUSION: &str = "fusion";
-
 /// The full option list the per-combo strategy select offers: the unset choice first
 /// (empty value, "follow the router-wide default"), then one entry per `ComboStrategy`
-/// spelling the runtime parses, in `as_str` order. The four entries the panel shipped
-/// with keep their localized labels; the rest are plain literals because the locale
-/// catalogue lives outside this crate's write scope (`UI-API.md`), and should become
-/// `t!("…")` keys when that tree is open.
+/// spelling the runtime parses, in `as_str` order. The list itself lives in
+/// [`crate::routes::types::combo_strategy_options`], shared with the settings page's
+/// router-wide select.
 fn strategy_options() -> Vec<(String, String)> {
-    vec![
-        (String::new(), t!("combos.strategy_default")),
-        (STRATEGY_FALLBACK.to_owned(), t!("combos.strategy_fallback")),
-        (
-            STRATEGY_ROUND_ROBIN.to_owned(),
-            t!("combos.strategy_round_robin"),
-        ),
-        (STRATEGY_FUSION.to_owned(), t!("combos.strategy_fusion")),
-        ("weighted".to_owned(), "Weighted".to_owned()),
-        ("random".to_owned(), "Random".to_owned()),
-        ("strict-random".to_owned(), "Strict random".to_owned()),
-        ("p2c".to_owned(), "P2C".to_owned()),
-        ("cost-optimized".to_owned(), "Cost optimized".to_owned()),
-        (
-            "context-optimized".to_owned(),
-            "Context optimized".to_owned(),
-        ),
-        ("quota-share".to_owned(), "Quota share".to_owned()),
-        ("auto".to_owned(), "Auto".to_owned()),
-        ("capacity".to_owned(), "Capacity".to_owned()),
-        ("reset-aware".to_owned(), "Reset aware".to_owned()),
-        ("reset-window".to_owned(), "Reset window".to_owned()),
-        ("lkgp".to_owned(), "Last known good".to_owned()),
-    ]
+    let mut options = vec![(String::new(), t!("combos.strategy_default"))];
+    options.extend(crate::routes::types::combo_strategy_options());
+    options
 }
 
 /// Set or prune one combo's entry in the overrides map.
@@ -529,7 +504,7 @@ fn strategy_options() -> Vec<(String, String)> {
 /// default mean the same thing downstream, and pruning keeps the state file from accreting dead
 /// entries. `Some` rewrites the entry's strategy and leaves any fusion tuning it carries alone.
 fn apply_override(
-    overrides: &mut BTreeMap<String, StrategyOverride>,
+    overrides: &mut BTreeMap<String, ComboStrategyOverride>,
     combo: &str,
     strategy: Option<String>,
 ) {
@@ -550,40 +525,11 @@ fn apply_override(
 ///
 /// `GET /api/settings` carries every settings field; serde ignores what this struct does not name,
 /// so the page decodes only `comboStrategies` — the per-combo strategy overrides, keyed by the
-/// combo's own name, stored by [`StrategyOverride`].
+/// combo's own name, round-tripped through [`crate::routes::types::ComboStrategyOverride`].
 #[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize)]
 struct ComboStrategiesView {
     #[serde(rename = "comboStrategies", default)]
-    combo_strategies: BTreeMap<String, StrategyOverride>,
-}
-
-/// One combo's stored strategy override, round-tripped whole.
-///
-/// Mirrors the store's `ComboStrategyOverride` field for field. A strategy change must not drop the
-/// fusion tuning an entry already carries, so every field is decoded and re-encoded; `None` fields
-/// are omitted again (`skip_serializing_if`), the same omission the store itself writes.
-#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
-struct StrategyOverride {
-    #[serde(
-        rename = "fallbackStrategy",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    fallback_strategy: Option<String>,
-    #[serde(rename = "minPanel", default, skip_serializing_if = "Option::is_none")]
-    min_panel: Option<u32>,
-    #[serde(
-        rename = "stragglerGraceMs",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    straggler_grace_ms: Option<u64>,
-    #[serde(
-        rename = "panelHardTimeoutMs",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    panel_hard_timeout_ms: Option<u64>,
+    combo_strategies: BTreeMap<String, ComboStrategyOverride>,
 }
 
 /// The settings write this page sends: `comboStrategies` alone.
@@ -594,7 +540,7 @@ struct StrategyOverride {
 #[derive(Debug, serde::Serialize)]
 struct ComboStrategiesPatch<'a> {
     #[serde(rename = "comboStrategies")]
-    combo_strategies: &'a BTreeMap<String, StrategyOverride>,
+    combo_strategies: &'a BTreeMap<String, ComboStrategyOverride>,
 }
 
 /// The combo's strategy override: how it picks among its own models.
@@ -716,10 +662,10 @@ fn StrategyControl(
 #[cfg(test)]
 mod tests {
     use super::{
-        ComboStrategiesPatch, ComboStrategiesView, StrategyOverride, apply_override, parse_models,
-        strategy_options,
+        ComboStrategiesPatch, ComboStrategiesView, apply_override, parse_models, strategy_options,
     };
     use crate::api::{decode, encode};
+    use crate::routes::types::ComboStrategyOverride;
     use std::collections::BTreeMap;
 
     #[test]
@@ -773,7 +719,7 @@ mod tests {
         let mut overrides = BTreeMap::new();
         overrides.insert(
             "fast-pair".to_owned(),
-            StrategyOverride {
+            ComboStrategyOverride {
                 fallback_strategy: Some("fusion".to_owned()),
                 min_panel: Some(3),
                 straggler_grace_ms: Some(8_000),
@@ -795,9 +741,9 @@ mod tests {
         let mut overrides = BTreeMap::new();
         overrides.insert(
             "fast-pair".to_owned(),
-            StrategyOverride {
+            ComboStrategyOverride {
                 fallback_strategy: Some("fallback".to_owned()),
-                ..StrategyOverride::default()
+                ..ComboStrategyOverride::default()
             },
         );
         apply_override(&mut overrides, "fast-pair", None);
@@ -812,9 +758,9 @@ mod tests {
         let mut overrides = BTreeMap::new();
         overrides.insert(
             "a-combo".to_owned(),
-            StrategyOverride {
+            ComboStrategyOverride {
                 fallback_strategy: Some("round-robin".to_owned()),
-                ..StrategyOverride::default()
+                ..ComboStrategyOverride::default()
             },
         );
         let encoded = encode(&ComboStrategiesPatch {
@@ -828,7 +774,7 @@ mod tests {
 
         let tuned = BTreeMap::from([(
             "b-combo".to_owned(),
-            StrategyOverride {
+            ComboStrategyOverride {
                 fallback_strategy: Some("fusion".to_owned()),
                 min_panel: Some(3),
                 straggler_grace_ms: Some(8_000),
