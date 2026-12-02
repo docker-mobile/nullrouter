@@ -52,7 +52,3 @@ impl DashboardModels {
         Self { models }
     }
 }
-
-pub(super) const fn unavailable() -> DashboardModels {
-    DashboardModels { models: Vec::new() }
-}
