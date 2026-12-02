@@ -46,6 +46,31 @@ pub struct AuthSettings {
     pub saml_attribute_email: String,
     #[serde(default)]
     pub saml_attribute_name: String,
+    // ── the service knobs ──
+    // A 0/unset value falls back to the env var, then the boot constant: the
+    // store saves only what the operator changed, and an env-configured
+    // deployment keeps working until a value is saved there.
+    /// Dashboard session lifetime in seconds (0 = the env var, else 86400).
+    #[serde(default)]
+    pub auth_session_ttl_seconds: u64,
+    /// Failed sign-ins before a lockout (0 = the env var, else 5).
+    #[serde(default)]
+    pub auth_lockout_threshold: u32,
+    /// Sliding window that counts lockout failures, in seconds (0 = the env var, else 900).
+    #[serde(default)]
+    pub auth_lockout_window_seconds: u64,
+    /// How long a lockout lasts, in seconds (0 = the env var, else 900).
+    #[serde(default)]
+    pub auth_lockout_duration_seconds: u64,
+    /// Distinct peers the lockout tracks (0 = the env var, else 4096).
+    #[serde(default)]
+    pub auth_lockout_capacity: u64,
+    /// Whether the session cookie is marked `Secure` (`None` = the production guard).
+    #[serde(default)]
+    pub auth_secure_cookie: Option<bool>,
+    /// The origin used to build redirect URIs (empty = unset).
+    #[serde(default)]
+    pub auth_public_origin: String,
 }
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]

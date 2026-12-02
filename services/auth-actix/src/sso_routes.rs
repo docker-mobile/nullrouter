@@ -62,9 +62,7 @@ fn request_origin(request: &HttpRequest) -> Option<String> {
 }
 
 fn origin_for(service: &AuthService, request: &HttpRequest) -> String {
-    service
-        .config()
-        .public_origin_or(request_origin(request).as_deref())
+    service.public_origin_or(request_origin(request).as_deref())
 }
 
 /// A short-lived cookie carrying one leg of the flow.
@@ -734,7 +732,6 @@ async fn saml_test(service: web::Data<AuthService>, request: HttpRequest) -> Htt
     if !is_authenticated(&service, &request) {
         return unauthorized();
     }
-    let origin = origin_for(&service, &request);
     let settings = match service.auth_settings().await {
         Ok(settings) => settings,
         Err(_) => {
@@ -744,6 +741,8 @@ async fn saml_test(service: web::Data<AuthService>, request: HttpRequest) -> Htt
             );
         }
     };
+    // After the settings read, so the settings-driven origin participates.
+    let origin = origin_for(&service, &request);
     let config = SamlConfig::from_settings(&settings);
     let certificate_present = !saml::format_x509_certificate(&settings.saml_cert).is_empty();
 

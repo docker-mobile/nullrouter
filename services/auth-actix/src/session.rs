@@ -1,3 +1,4 @@
+use std::sync::RwLock;
 use std::time::Duration;
 
 use actix_web::cookie::{Cookie, SameSite, time};
@@ -14,8 +15,19 @@ type HmacSha256 = Hmac<Sha256>;
 
 pub(crate) struct SessionCodec {
     secret: Vec<u8>,
-    ttl: Duration,
-    secure_cookie: bool,
+    tuning: RwLock<SessionTuning>,
+}
+
+/// The session tuning a token is minted and verified under.
+///
+/// Reconfigured from the settings projection, not baked at boot: a token is
+/// verified against the same tuning it was minted against, so a shorter
+/// settings TTL bites old long-lived sessions too, and the cookie flag
+/// follows the operator's choice without a restart.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SessionTuning {
+    pub ttl: Duration,
+    pub secure_cookie: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -73,9 +85,26 @@ impl SessionCodec {
     pub(crate) fn new(secret: &[u8], ttl: Duration, secure_cookie: bool) -> Self {
         Self {
             secret: secret.to_vec(),
-            ttl,
-            secure_cookie,
+            tuning: RwLock::new(SessionTuning { ttl, secure_cookie }),
         }
+    }
+
+    /// Swap the tuning, keeping the secret.
+    pub(crate) fn set_tuning(&self, tuning: SessionTuning) {
+        if let Ok(mut guard) = self.tuning.write() {
+            *guard = tuning;
+        }
+    }
+
+    /// The current tuning.
+    ///
+    /// A poisoned lock is unwrapped rather than refused: the write it guards is
+    /// a plain struct assignment, so the value inside is intact.
+    fn tuning(&self) -> SessionTuning {
+        self.tuning
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .to_owned()
     }
 
     /// Mint a token for the shared-password principal, which carries no identity.
@@ -85,7 +114,7 @@ impl SessionCodec {
 
     /// Mint a token carrying who signed in.
     pub(crate) fn create_token_for(&self, now: u64, session: &NewSession) -> Option<String> {
-        let exp = now.checked_add(self.ttl.as_secs())?;
+        let exp = now.checked_add(self.tuning().ttl.as_secs())?;
         let header = serde_json::to_vec(&TokenHeader {
             alg: "HS256".to_owned(),
             typ: "JWT".to_owned(),
@@ -178,27 +207,29 @@ impl SessionCodec {
             return false;
         };
         let latest_iat = now.saturating_add(MAX_CLOCK_SKEW_SECONDS);
+        let ttl = self.tuning().ttl.as_secs();
         claims.authenticated
             && claims.iat <= latest_iat
             && claims.exp > now
             && claims.exp > claims.iat
-            && claims.exp.saturating_sub(claims.iat) <= self.ttl.as_secs()
+            && claims.exp.saturating_sub(claims.iat) <= ttl
     }
 
     pub(crate) fn session_cookie(&self, token: String) -> Cookie<'static> {
+        let tuning = self.tuning();
         Cookie::build(COOKIE_NAME, token)
             .http_only(true)
-            .secure(self.secure_cookie)
+            .secure(tuning.secure_cookie)
             .same_site(SameSite::Lax)
             .path("/")
-            .max_age(time::Duration::seconds(ttl_seconds(self.ttl)))
+            .max_age(time::Duration::seconds(ttl_seconds(tuning.ttl)))
             .finish()
     }
 
     pub(crate) fn clear_cookie(&self) -> Cookie<'static> {
         Cookie::build(COOKIE_NAME, "")
             .http_only(true)
-            .secure(self.secure_cookie)
+            .secure(self.tuning().secure_cookie)
             .same_site(SameSite::Lax)
             .path("/")
             .max_age(time::Duration::ZERO)
@@ -213,4 +244,63 @@ impl SessionCodec {
 
 fn ttl_seconds(ttl: Duration) -> i64 {
     i64::try_from(ttl.as_secs()).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SessionCodec, SessionTuning};
+    use actix_web::cookie::time;
+    use std::time::Duration;
+
+    const SECRET: &[u8] = b"01234567890123456789012345678901";
+
+    #[test]
+    fn a_token_is_minted_under_the_current_tuning() {
+        let codec = SessionCodec::new(SECRET, Duration::from_secs(86_400), false);
+        codec.set_tuning(SessionTuning {
+            ttl: Duration::from_secs(3_600),
+            secure_cookie: true,
+        });
+
+        let token = codec.create_token(1_000).expect("mints");
+        assert!(codec.verify(&token, 1_001));
+        let cookie = codec.session_cookie(token);
+        assert_eq!(
+            cookie.max_age().map(time::Duration::whole_seconds),
+            Some(3_600)
+        );
+        assert_eq!(cookie.secure(), Some(true));
+    }
+
+    #[test]
+    fn a_shorter_settings_ttl_bites_old_sessions() {
+        let codec = SessionCodec::new(SECRET, Duration::from_secs(86_400), false);
+        codec.set_tuning(SessionTuning {
+            ttl: Duration::from_secs(3_600),
+            secure_cookie: false,
+        });
+        let token = codec.create_token(1_000).expect("mints");
+        assert!(codec.verify(&token, 1_001));
+
+        codec.set_tuning(SessionTuning {
+            ttl: Duration::from_secs(60),
+            secure_cookie: false,
+        });
+        assert!(
+            !codec.verify(&token, 1_001),
+            "the lifetime bound reads the current tuning, not the boot constant"
+        );
+    }
+
+    #[test]
+    fn the_boot_tuning_applies_until_a_refresh() {
+        let codec = SessionCodec::new(SECRET, Duration::from_secs(86_400), true);
+        let token = codec.create_token(1_000).expect("mints");
+        let cookie = codec.session_cookie(token);
+        assert_eq!(
+            cookie.max_age().map(time::Duration::whole_seconds),
+            Some(86_400)
+        );
+        assert_eq!(cookie.secure(), Some(true));
+    }
 }
