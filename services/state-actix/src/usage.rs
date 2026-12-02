@@ -241,6 +241,11 @@ impl UsageLog {
     }
 
     /// Aggregate stats in the dashboard's expected shape.
+    ///
+    /// The today window sums the retained ring: a day spanning more requests than
+    /// [`MAX_REQUEST_LOG`] reads low, which the retention bound documents. The
+    /// recorded cost reads the retained ring the same way — trimmed records' costs
+    /// are gone, so the number is "cost recorded in the retained window".
     pub(crate) fn stats(&self, now_ms: u64) -> Value {
         let mut by_provider: BTreeMap<&str, Buckets> = BTreeMap::new();
         let mut by_model: BTreeMap<&str, Buckets> = BTreeMap::new();
@@ -262,12 +267,34 @@ impl UsageLog {
             }
         }
 
+        let today_start = now_ms.saturating_sub(now_ms % DAY_MS);
+        let mut today_requests = 0_u64;
+        let mut today_tokens = 0_u64;
+        let mut recorded_cost = 0.0_f64;
+        for record in &self.records {
+            if let Some(cost) = record.cost_usd {
+                recorded_cost += cost;
+            }
+            if record.timestamp >= today_start {
+                today_requests = today_requests.saturating_add(1);
+                today_tokens = today_tokens.saturating_add(record.total_tokens);
+            }
+        }
+
         json!({
             "totalRequests": self.total_requests,
             "totalPromptTokens": self.total_prompt_tokens,
             "totalCompletionTokens": self.total_completion_tokens,
             "totalCachedTokens": self.total_cached_tokens,
-            "totalCost": 0,
+            "totalCost": recorded_cost,
+            "requestsToday": today_requests,
+            "tokensToday": today_tokens,
+            "costToday": self
+                .records
+                .iter()
+                .filter(|record| record.timestamp >= today_start)
+                .filter_map(|record| record.cost_usd)
+                .sum::<f64>(),
             "byProvider": buckets_to_value(&by_provider),
             "byModel": buckets_to_value(&by_model),
             "byAccount": buckets_to_value(&by_account),
@@ -317,6 +344,7 @@ struct Buckets {
     completion_tokens: u64,
     cached_tokens: u64,
     errors: u64,
+    cost: f64,
 }
 
 impl Buckets {
@@ -330,6 +358,7 @@ impl Buckets {
         if record.status != "success" {
             self.errors = self.errors.saturating_add(1);
         }
+        self.cost += record.cost_usd.unwrap_or(0.0);
     }
 
     fn to_value(self) -> Value {
@@ -340,7 +369,7 @@ impl Buckets {
             "cachedTokens": self.cached_tokens,
             "totalTokens": self.prompt_tokens.saturating_add(self.completion_tokens),
             "errors": self.errors,
-            "cost": 0,
+            "cost": self.cost,
         })
     }
 }
@@ -398,7 +427,7 @@ mod tests {
     use nullrouter_providers::model_pricing;
     use serde_json::json;
 
-    const PRICED_MODEL: &str = "claude-3-opus-20240229";
+    const PRICED_MODEL: &str = "claude-sonnet-4-5-20250929";
 
     fn input(provider: &str, model: &str, prompt: u64, completion: u64) -> UsageInput {
         UsageInput {

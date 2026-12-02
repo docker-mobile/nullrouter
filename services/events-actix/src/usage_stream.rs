@@ -27,22 +27,21 @@ pub(crate) struct UsageFrame {
     /// `true` once real telemetry is flowing, so the UI can distinguish an
     /// empty dashboard from an unwired one.
     pub live_telemetry: bool,
-    pub active_requests: u64,
     pub requests_today: u64,
     pub tokens_today: u64,
+    /// The recorded cost estimate for today, or empty when nothing was recorded.
     pub estimated_cost: String,
     pub recent_requests: Vec<Value>,
 }
 
 impl UsageFrame {
     /// The frame sent when state cannot be read.
-    pub(crate) fn offline() -> Self {
+    pub(crate) const fn offline() -> Self {
         Self {
             live_telemetry: false,
-            active_requests: 0,
             requests_today: 0,
             tokens_today: 0,
-            estimated_cost: "$0.00".to_owned(),
+            estimated_cost: String::new(),
             recent_requests: Vec::new(),
         }
     }
@@ -102,17 +101,19 @@ impl UsageReader {
             .map(|parsed| parsed.records)
             .unwrap_or_default();
 
+        // The today window comes from state's own aggregate, which sums the
+        // retained ring — not the since-inception counters.
         let read = |key: &str| stats.get(key).and_then(Value::as_u64).unwrap_or(0);
-        let requests = read("totalRequests");
-        let tokens = read("totalPromptTokens") + read("totalCompletionTokens");
+        let cost_today = stats.get("costToday").and_then(Value::as_f64);
 
         UsageFrame {
             // State answered, so telemetry is wired even at zero volume.
             live_telemetry: true,
-            active_requests: 0,
-            requests_today: requests,
-            tokens_today: tokens,
-            estimated_cost: "$0.00".to_owned(),
+            requests_today: read("requestsToday"),
+            tokens_today: read("tokensToday"),
+            estimated_cost: cost_today
+                .map(|cost| format!("${cost:.2}"))
+                .unwrap_or_default(),
             recent_requests: records,
         }
     }
@@ -158,7 +159,7 @@ mod tests {
         let frame = UsageFrame::offline();
         assert!(!frame.live_telemetry);
         assert_eq!(frame.requests_today, 0);
-        assert_eq!(frame.estimated_cost, "$0.00");
+        assert_eq!(frame.estimated_cost, "");
         assert!(frame.recent_requests.is_empty());
     }
 

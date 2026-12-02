@@ -128,11 +128,6 @@ fn LivePanel(set_connection: WriteSignal<Connection>) -> impl IntoView {
                     view! {
                         <div class="grid grid-cols-2 gap-3">
                             <Metric
-                                label=t!("usage.active")
-                                value=frame.active_requests.to_string()
-                                accent=true
-                            />
-                            <Metric
                                 label=t!("usage.today_requests")
                                 value=frame.requests_today.to_string()
                             />

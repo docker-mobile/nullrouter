@@ -118,8 +118,6 @@ pub struct UsageLive {
     #[serde(default)]
     pub live_telemetry: bool,
     #[serde(default)]
-    pub active_requests: u64,
-    #[serde(default)]
     pub requests_today: u64,
     #[serde(default)]
     pub tokens_today: u64,

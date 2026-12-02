@@ -119,6 +119,7 @@ struct ProviderTotals {
     cached_tokens: u64,
     errors: u64,
     last_used: u64,
+    cost: f64,
 }
 
 impl ProviderTotals {
@@ -133,6 +134,7 @@ impl ProviderTotals {
             self.errors = self.errors.saturating_add(1);
         }
         self.last_used = self.last_used.max(record.timestamp);
+        self.cost += record.cost_usd.unwrap_or(0.0);
     }
 }
 
@@ -304,10 +306,8 @@ impl Bucket {
             ),
         );
         row.insert("errors".to_owned(), json!(self.totals.errors));
-        // Pricing is not wired into usage recording, so there is no cost to
-        // report. Upstream's field is kept so the dashboard's cost columns
-        // render as zero rather than blank.
-        row.insert("cost".to_owned(), json!(0));
+        // The recorded cost estimate for this bucket's retained records.
+        row.insert("cost".to_owned(), json!(self.totals.cost));
         row.insert("lastUsed".to_owned(), json!(self.totals.last_used));
         for (name, value) in &self.labels {
             row.insert((*name).to_owned(), value.clone());
@@ -343,8 +343,7 @@ pub(super) fn aggregate(records: &[UsageRecord], names: &DisplayNames, now_ms: u
         "totalPromptTokens": totals.prompt_tokens,
         "totalCompletionTokens": totals.completion_tokens,
         "totalCachedTokens": totals.cached_tokens,
-        // No pricing source is wired into usage recording.
-        "totalCost": 0,
+        "totalCost": totals.cost,
         "byProvider": buckets_to_value(&group_by_provider(records)),
         "byModel": buckets_to_value(&group_by_model(records, names)),
         "byAccount": buckets_to_value(&group_by_account(records, names)),
@@ -508,7 +507,7 @@ fn last_ten_minutes(records: &[UsageRecord], now_ms: u64) -> Vec<Value> {
     // Align to minute boundaries, as upstream's bucket map does.
     let current_minute = (now_ms / MINUTE_MS).saturating_mul(MINUTE_MS);
     let window_start = current_minute.saturating_sub(9 * MINUTE_MS);
-    let mut buckets = vec![(0_u64, 0_u64, 0_u64); 10];
+    let mut buckets = vec![(0_u64, 0_u64, 0_u64, 0.0_f64); 10];
 
     for record in records {
         if record.timestamp < window_start || record.timestamp > now_ms {
@@ -520,13 +519,14 @@ fn last_ten_minutes(records: &[UsageRecord], now_ms: u64) -> Vec<Value> {
             bucket.0 = bucket.0.saturating_add(1);
             bucket.1 = bucket.1.saturating_add(record.prompt_tokens);
             bucket.2 = bucket.2.saturating_add(record.completion_tokens);
+            bucket.3 += record.cost_usd.unwrap_or(0.0);
         }
     }
 
     buckets
         .into_iter()
         .enumerate()
-        .map(|(index, (requests, prompt, completion))| {
+        .map(|(index, (requests, prompt, completion, cost))| {
             let minute = u64::try_from(index).unwrap_or(0);
             json!({
                 "timestamp": window_start.saturating_add(minute * MINUTE_MS),
@@ -534,7 +534,7 @@ fn last_ten_minutes(records: &[UsageRecord], now_ms: u64) -> Vec<Value> {
                 "promptTokens": prompt,
                 "completionTokens": completion,
                 "tokens": prompt.saturating_add(completion),
-                "cost": 0,
+                "cost": cost,
             })
         })
         .collect()
