@@ -17,7 +17,7 @@ use crate::{
     responses,
     store::{
         ConnectionSelection, CredentialUpdate, FallbackStrategy, MarkUnavailableRequest,
-        ProviderConnection, SelectConnectionRequest, StateStore,
+        ProviderConnection, SelectConnectionRequest, SettingsView, StateStore,
     },
     usage::{MAX_REQUEST_LOG, UsageInput},
 };
@@ -103,6 +103,11 @@ pub(crate) fn configure(config: &mut web::ServiceConfig) {
         .service(
             web::resource("/internal/v1/auth-settings")
                 .route(web::get().to(auth_settings))
+                .route(web::method(actix_web::http::Method::OPTIONS).to(options)),
+        )
+        .service(
+            web::resource("/internal/v1/settings")
+                .route(web::get().to(settings_projection))
                 .route(web::method(actix_web::http::Method::OPTIONS).to(options)),
         )
         .service(
@@ -829,6 +834,21 @@ async fn routing_context(store: web::Data<StateStore>) -> HttpResponse {
                 "pxpipeMinChars": settings.pxpipe_min_chars,
                 "pxpipeTimeoutMs": settings.pxpipe_timeout_ms,
                 "comboStrategies": settings.combo_strategies,
+                "execConnectTimeoutMs": settings.exec_connect_timeout_ms,
+                "execRefreshTimeoutMs": settings.exec_refresh_timeout_ms,
+                "execRetryDelayMs": settings.exec_retry_delay_ms,
+                "execRetry502Max": settings.exec_retry_502_max,
+                "execRetry502DelayMs": settings.exec_retry_502_delay_ms,
+                "execRetry503Max": settings.exec_retry_503_max,
+                "execRetry503DelayMs": settings.exec_retry_503_delay_ms,
+                "execRetry504Max": settings.exec_retry_504_max,
+                "execRetry504DelayMs": settings.exec_retry_504_delay_ms,
+                "execBackoffBaseMs": settings.exec_backoff_base_ms,
+                "execBackoffMaxMs": settings.exec_backoff_max_ms,
+                "execBackoffLevel": settings.exec_backoff_level,
+                "execTransientTimeoutMs": settings.exec_transient_timeout_ms,
+                "execProbeTtlMs": settings.exec_probe_ttl_ms,
+                "execProbeMaxAgeMs": settings.exec_probe_max_age_ms,
             },
             "signals": model_signals(snapshot),
             // Held-back model ids per provider alias, so the runtime can keep a hidden
@@ -883,8 +903,27 @@ async fn auth_settings(store: web::Data<StateStore>) -> HttpResponse {
             "samlCert": settings.saml_cert,
             "samlAttributeEmail": settings.saml_attribute_email,
             "samlAttributeName": settings.saml_attribute_name,
+            "authSessionTtlSeconds": settings.auth_session_ttl_seconds,
+            "authLockoutThreshold": settings.auth_lockout_threshold,
+            "authLockoutWindowSeconds": settings.auth_lockout_window_seconds,
+            "authLockoutDurationSeconds": settings.auth_lockout_duration_seconds,
+            "authLockoutCapacity": settings.auth_lockout_capacity,
+            "authSecureCookie": settings.auth_secure_cookie,
+            "authPublicOrigin": settings.auth_public_origin,
         }),
     )
+}
+
+/// The full settings projection for loopback peers (`nullrouter-gateway`).
+///
+/// The gateway reads the knobs it enforces — the control-plane rate limit —
+/// without going through the api service's relay. Secrets are not part of the
+/// projection: it is the same view the public `GET /api/settings` returns.
+async fn settings_projection(store: web::Data<StateStore>) -> HttpResponse {
+    let Ok(view) = store.settings().map(SettingsView::from) else {
+        return internal_error();
+    };
+    responses::json(StatusCode::OK, &view)
 }
 
 /// Request body for a legacy import.

@@ -461,6 +461,93 @@ pub(crate) struct Settings {
     /// Require a managed API key on `/v1` calls.
     #[serde(default)]
     pub require_api_key: bool,
+    // ── auth service knobs ──
+    // Read by `nullrouter-auth` through `/internal/v1/auth-settings`, and reported on
+    // the public `/api/settings`. 0/unset falls back to the env var, then the boot
+    // constant, so a deployment configured by environment keeps working until a value
+    // is saved here. All default so a state file written before these existed loads.
+    /// Dashboard session lifetime in seconds (0 = the env var, else 86400).
+    #[serde(default)]
+    pub auth_session_ttl_seconds: u64,
+    /// Failed sign-ins before a lockout (0 = the env var, else 5).
+    #[serde(default)]
+    pub auth_lockout_threshold: u32,
+    /// Sliding window that counts lockout failures, in seconds (0 = the env var, else 900).
+    #[serde(default)]
+    pub auth_lockout_window_seconds: u64,
+    /// How long a lockout lasts, in seconds (0 = the env var, else 900).
+    #[serde(default)]
+    pub auth_lockout_duration_seconds: u64,
+    /// Distinct peers the lockout tracks (0 = the env var, else 4096).
+    #[serde(default)]
+    pub auth_lockout_capacity: u64,
+    /// Whether the session cookie is marked `Secure`.
+    ///
+    /// `None` keeps the production guard: the boot value, which defaults to secure
+    /// under `NULLROUTER_ENV=production`. An explicit `true`/`false` overrides it.
+    #[serde(default)]
+    pub auth_secure_cookie: Option<bool>,
+    /// The origin used to build OIDC redirect URIs and the SAML ACS URL
+    /// (empty = unset; the env var or the request's own host decides).
+    #[serde(default)]
+    pub auth_public_origin: String,
+    // ── edge knobs ──
+    // Read by `nullrouter-gateway` through `/internal/v1/settings`, with the same
+    // fallback semantics: 0 falls back to the env var, then "off".
+    /// Control-plane requests per second on `/api/*` (0 = the env var, else off).
+    #[serde(default)]
+    pub api_rate_limit_per_second: f64,
+    /// Requests one caller may spend at once on `/api/*` (0 = one second's worth of the rate).
+    #[serde(default)]
+    pub api_rate_limit_burst: f64,
+    // ── execution knobs ──
+    // Read by the runtime through `/internal/v1/routing-context`, with the same
+    // fallback semantics: 0 falls back to the boot constant.
+    /// Timeout for one provider call, milliseconds (0 = the boot constant 60000).
+    #[serde(default)]
+    pub exec_connect_timeout_ms: u64,
+    /// Timeout for one token exchange, milliseconds (0 = the boot constant 30000).
+    #[serde(default)]
+    pub exec_refresh_timeout_ms: u64,
+    /// Delay between same-URL retries, milliseconds (0 = the boot constant 2000).
+    #[serde(default)]
+    pub exec_retry_delay_ms: u64,
+    /// Same-URL retries allowed on a 502 (0 = the boot constant 3).
+    #[serde(default)]
+    pub exec_retry_502_max: u32,
+    /// Delay between 502 retries, milliseconds (0 = the boot constant 3000).
+    #[serde(default)]
+    pub exec_retry_502_delay_ms: u64,
+    /// Same-URL retries allowed on a 503 (0 = the boot constant 3).
+    #[serde(default)]
+    pub exec_retry_503_max: u32,
+    /// Delay between 503 retries, milliseconds (0 = the boot constant 2000).
+    #[serde(default)]
+    pub exec_retry_503_delay_ms: u64,
+    /// Same-URL retries allowed on a 504 (0 = the boot constant 2).
+    #[serde(default)]
+    pub exec_retry_504_max: u32,
+    /// Delay between 504 retries, milliseconds (0 = the boot constant 3000).
+    #[serde(default)]
+    pub exec_retry_504_delay_ms: u64,
+    /// Exponential backoff base for quota cooldowns, milliseconds (0 = the boot constant 2000).
+    #[serde(default)]
+    pub exec_backoff_base_ms: u64,
+    /// Backoff ceiling, milliseconds (0 = the boot constant 300000).
+    #[serde(default)]
+    pub exec_backoff_max_ms: u64,
+    /// Highest backoff level tracked (0 = the boot constant 15).
+    #[serde(default)]
+    pub exec_backoff_level: u32,
+    /// Cooldown for transient/unmatched errors, milliseconds (0 = the boot constant 30000).
+    #[serde(default)]
+    pub exec_transient_timeout_ms: u64,
+    /// How long to wait for one model probe, milliseconds (0 = the boot constant 5000).
+    #[serde(default)]
+    pub exec_probe_ttl_ms: u64,
+    /// How long a probe result is reused, milliseconds (0 = the boot constant 300000).
+    #[serde(default)]
+    pub exec_probe_max_age_ms: u64,
 }
 
 /// The public `/api/settings` projection.
@@ -516,6 +603,42 @@ pub(crate) struct SettingsView {
     pub combo_sticky_round_robin_limit: u32,
     /// Per-combo strategy overrides, as upstream reports them on `/api/settings`.
     pub combo_strategies: BTreeMap<String, ComboStrategyOverride>,
+    // ── auth service knobs ──
+    /// Dashboard session lifetime in seconds (0 = inherit the env var or 86400).
+    pub auth_session_ttl_seconds: u64,
+    /// Failed sign-ins before a lockout (0 = inherit).
+    pub auth_lockout_threshold: u32,
+    /// Sliding window that counts lockout failures, in seconds (0 = inherit).
+    pub auth_lockout_window_seconds: u64,
+    /// How long a lockout lasts, in seconds (0 = inherit).
+    pub auth_lockout_duration_seconds: u64,
+    /// Distinct peers the lockout tracks (0 = inherit).
+    pub auth_lockout_capacity: u64,
+    /// `null` keeps the production guard; an explicit `true`/`false` overrides it.
+    pub auth_secure_cookie: Option<bool>,
+    /// The origin used to build redirect URIs (empty = unset).
+    pub auth_public_origin: String,
+    // ── edge + execution knobs ──
+    /// Control-plane requests per second on `/api/*` (0 = off, unless the env var is set).
+    pub api_rate_limit_per_second: f64,
+    /// Requests one caller may spend at once (0 = one second's worth of the rate).
+    pub api_rate_limit_burst: f64,
+    /// Per-request provider timeout, milliseconds (0 = the boot constant).
+    pub exec_connect_timeout_ms: u64,
+    pub exec_refresh_timeout_ms: u64,
+    pub exec_retry_delay_ms: u64,
+    pub exec_retry_502_max: u32,
+    pub exec_retry_502_delay_ms: u64,
+    pub exec_retry_503_max: u32,
+    pub exec_retry_503_delay_ms: u64,
+    pub exec_retry_504_max: u32,
+    pub exec_retry_504_delay_ms: u64,
+    pub exec_backoff_base_ms: u64,
+    pub exec_backoff_max_ms: u64,
+    pub exec_backoff_level: u32,
+    pub exec_transient_timeout_ms: u64,
+    pub exec_probe_ttl_ms: u64,
+    pub exec_probe_max_age_ms: u64,
 }
 
 impl From<Settings> for SettingsView {
@@ -547,6 +670,30 @@ impl From<Settings> for SettingsView {
             combo_strategy: settings.combo_strategy,
             combo_sticky_round_robin_limit: settings.combo_sticky_round_robin_limit,
             combo_strategies: settings.combo_strategies,
+            auth_session_ttl_seconds: settings.auth_session_ttl_seconds,
+            auth_lockout_threshold: settings.auth_lockout_threshold,
+            auth_lockout_window_seconds: settings.auth_lockout_window_seconds,
+            auth_lockout_duration_seconds: settings.auth_lockout_duration_seconds,
+            auth_lockout_capacity: settings.auth_lockout_capacity,
+            auth_secure_cookie: settings.auth_secure_cookie,
+            auth_public_origin: settings.auth_public_origin,
+            api_rate_limit_per_second: settings.api_rate_limit_per_second,
+            api_rate_limit_burst: settings.api_rate_limit_burst,
+            exec_connect_timeout_ms: settings.exec_connect_timeout_ms,
+            exec_refresh_timeout_ms: settings.exec_refresh_timeout_ms,
+            exec_retry_delay_ms: settings.exec_retry_delay_ms,
+            exec_retry_502_max: settings.exec_retry_502_max,
+            exec_retry_502_delay_ms: settings.exec_retry_502_delay_ms,
+            exec_retry_503_max: settings.exec_retry_503_max,
+            exec_retry_503_delay_ms: settings.exec_retry_503_delay_ms,
+            exec_retry_504_max: settings.exec_retry_504_max,
+            exec_retry_504_delay_ms: settings.exec_retry_504_delay_ms,
+            exec_backoff_base_ms: settings.exec_backoff_base_ms,
+            exec_backoff_max_ms: settings.exec_backoff_max_ms,
+            exec_backoff_level: settings.exec_backoff_level,
+            exec_transient_timeout_ms: settings.exec_transient_timeout_ms,
+            exec_probe_ttl_ms: settings.exec_probe_ttl_ms,
+            exec_probe_max_age_ms: settings.exec_probe_max_age_ms,
         }
     }
 }
@@ -632,6 +779,32 @@ impl Default for Settings {
             combo_sticky_round_robin_limit: default_combo_sticky_limit(),
             combo_strategies: BTreeMap::new(),
             require_api_key: false,
+            // Every knob below defaults to unset, and a consumer falls back to its
+            // env var, then its boot constant — the fallback each field documents.
+            auth_session_ttl_seconds: 0,
+            auth_lockout_threshold: 0,
+            auth_lockout_window_seconds: 0,
+            auth_lockout_duration_seconds: 0,
+            auth_lockout_capacity: 0,
+            auth_secure_cookie: None,
+            auth_public_origin: String::new(),
+            api_rate_limit_per_second: 0.0,
+            api_rate_limit_burst: 0.0,
+            exec_connect_timeout_ms: 0,
+            exec_refresh_timeout_ms: 0,
+            exec_retry_delay_ms: 0,
+            exec_retry_502_max: 0,
+            exec_retry_502_delay_ms: 0,
+            exec_retry_503_max: 0,
+            exec_retry_503_delay_ms: 0,
+            exec_retry_504_max: 0,
+            exec_retry_504_delay_ms: 0,
+            exec_backoff_base_ms: 0,
+            exec_backoff_max_ms: 0,
+            exec_backoff_level: 0,
+            exec_transient_timeout_ms: 0,
+            exec_probe_ttl_ms: 0,
+            exec_probe_max_age_ms: 0,
         }
     }
 }
@@ -1206,6 +1379,10 @@ impl StateStore {
     /// `PUT` carrying one key leaves the rest alone. That is what keeps a
     /// settings write from clearing a stored secret it never mentioned; see
     /// [`SettingsUpdate`].
+    #[allow(
+        clippy::too_many_lines,
+        reason = "mechanical field-by-field merge; splitting it would hide the one-key shape"
+    )]
     pub(crate) fn update_settings(&self, update: SettingsUpdate) -> Result<Settings, StoreError> {
         self.write_snapshot(|snapshot| {
             if let Some(require_api_key) = update.require_api_key {
@@ -1285,6 +1462,78 @@ impl StateStore {
             }
             if let Some(combo_strategies) = update.combo_strategies {
                 snapshot.settings.combo_strategies = combo_strategies;
+            }
+            if let Some(auth_session_ttl_seconds) = update.auth_session_ttl_seconds {
+                snapshot.settings.auth_session_ttl_seconds = auth_session_ttl_seconds;
+            }
+            if let Some(auth_lockout_threshold) = update.auth_lockout_threshold {
+                snapshot.settings.auth_lockout_threshold = auth_lockout_threshold;
+            }
+            if let Some(auth_lockout_window_seconds) = update.auth_lockout_window_seconds {
+                snapshot.settings.auth_lockout_window_seconds = auth_lockout_window_seconds;
+            }
+            if let Some(auth_lockout_duration_seconds) = update.auth_lockout_duration_seconds {
+                snapshot.settings.auth_lockout_duration_seconds = auth_lockout_duration_seconds;
+            }
+            if let Some(auth_lockout_capacity) = update.auth_lockout_capacity {
+                snapshot.settings.auth_lockout_capacity = auth_lockout_capacity;
+            }
+            if let Some(auth_secure_cookie) = update.auth_secure_cookie {
+                snapshot.settings.auth_secure_cookie = auth_secure_cookie;
+            }
+            if let Some(auth_public_origin) = update.auth_public_origin {
+                snapshot.settings.auth_public_origin = auth_public_origin;
+            }
+            if let Some(api_rate_limit_per_second) = update.api_rate_limit_per_second {
+                snapshot.settings.api_rate_limit_per_second = api_rate_limit_per_second;
+            }
+            if let Some(api_rate_limit_burst) = update.api_rate_limit_burst {
+                snapshot.settings.api_rate_limit_burst = api_rate_limit_burst;
+            }
+            if let Some(exec_connect_timeout_ms) = update.exec_connect_timeout_ms {
+                snapshot.settings.exec_connect_timeout_ms = exec_connect_timeout_ms;
+            }
+            if let Some(exec_refresh_timeout_ms) = update.exec_refresh_timeout_ms {
+                snapshot.settings.exec_refresh_timeout_ms = exec_refresh_timeout_ms;
+            }
+            if let Some(exec_retry_delay_ms) = update.exec_retry_delay_ms {
+                snapshot.settings.exec_retry_delay_ms = exec_retry_delay_ms;
+            }
+            if let Some(exec_retry_502_max) = update.exec_retry_502_max {
+                snapshot.settings.exec_retry_502_max = exec_retry_502_max;
+            }
+            if let Some(exec_retry_502_delay_ms) = update.exec_retry_502_delay_ms {
+                snapshot.settings.exec_retry_502_delay_ms = exec_retry_502_delay_ms;
+            }
+            if let Some(exec_retry_503_max) = update.exec_retry_503_max {
+                snapshot.settings.exec_retry_503_max = exec_retry_503_max;
+            }
+            if let Some(exec_retry_503_delay_ms) = update.exec_retry_503_delay_ms {
+                snapshot.settings.exec_retry_503_delay_ms = exec_retry_503_delay_ms;
+            }
+            if let Some(exec_retry_504_max) = update.exec_retry_504_max {
+                snapshot.settings.exec_retry_504_max = exec_retry_504_max;
+            }
+            if let Some(exec_retry_504_delay_ms) = update.exec_retry_504_delay_ms {
+                snapshot.settings.exec_retry_504_delay_ms = exec_retry_504_delay_ms;
+            }
+            if let Some(exec_backoff_base_ms) = update.exec_backoff_base_ms {
+                snapshot.settings.exec_backoff_base_ms = exec_backoff_base_ms;
+            }
+            if let Some(exec_backoff_max_ms) = update.exec_backoff_max_ms {
+                snapshot.settings.exec_backoff_max_ms = exec_backoff_max_ms;
+            }
+            if let Some(exec_backoff_level) = update.exec_backoff_level {
+                snapshot.settings.exec_backoff_level = exec_backoff_level;
+            }
+            if let Some(exec_transient_timeout_ms) = update.exec_transient_timeout_ms {
+                snapshot.settings.exec_transient_timeout_ms = exec_transient_timeout_ms;
+            }
+            if let Some(exec_probe_ttl_ms) = update.exec_probe_ttl_ms {
+                snapshot.settings.exec_probe_ttl_ms = exec_probe_ttl_ms;
+            }
+            if let Some(exec_probe_max_age_ms) = update.exec_probe_max_age_ms {
+                snapshot.settings.exec_probe_max_age_ms = exec_probe_max_age_ms;
             }
             snapshot.settings.clone()
         })
@@ -2047,6 +2296,33 @@ pub(crate) struct SettingsUpdate {
     /// combo returns to the default strategy, and a merge would make deletion
     /// impossible — a combo could be given an override but never have it removed.
     pub combo_strategies: Option<BTreeMap<String, ComboStrategyOverride>>,
+    // ── auth service knobs ──
+    pub auth_session_ttl_seconds: Option<u64>,
+    pub auth_lockout_threshold: Option<u32>,
+    pub auth_lockout_window_seconds: Option<u64>,
+    pub auth_lockout_duration_seconds: Option<u64>,
+    pub auth_lockout_capacity: Option<u64>,
+    /// `Some(None)` clears the override back to inherit; `Some(Some(secure))` sets it.
+    pub auth_secure_cookie: Option<Option<bool>>,
+    pub auth_public_origin: Option<String>,
+    // ── edge + execution knobs ──
+    pub api_rate_limit_per_second: Option<f64>,
+    pub api_rate_limit_burst: Option<f64>,
+    pub exec_connect_timeout_ms: Option<u64>,
+    pub exec_refresh_timeout_ms: Option<u64>,
+    pub exec_retry_delay_ms: Option<u64>,
+    pub exec_retry_502_max: Option<u32>,
+    pub exec_retry_502_delay_ms: Option<u64>,
+    pub exec_retry_503_max: Option<u32>,
+    pub exec_retry_503_delay_ms: Option<u64>,
+    pub exec_retry_504_max: Option<u32>,
+    pub exec_retry_504_delay_ms: Option<u64>,
+    pub exec_backoff_base_ms: Option<u64>,
+    pub exec_backoff_max_ms: Option<u64>,
+    pub exec_backoff_level: Option<u32>,
+    pub exec_transient_timeout_ms: Option<u64>,
+    pub exec_probe_ttl_ms: Option<u64>,
+    pub exec_probe_max_age_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

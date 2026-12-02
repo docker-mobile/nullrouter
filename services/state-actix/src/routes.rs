@@ -522,6 +522,47 @@ struct SettingsRequest {
     combo_strategy: Option<String>,
     combo_sticky_round_robin_limit: Option<u32>,
     combo_strategies: Option<std::collections::BTreeMap<String, ComboStrategyOverride>>,
+    auth_session_ttl_seconds: Option<u64>,
+    auth_lockout_threshold: Option<u32>,
+    auth_lockout_window_seconds: Option<u64>,
+    auth_lockout_duration_seconds: Option<u64>,
+    auth_lockout_capacity: Option<u64>,
+    #[serde(default)]
+    auth_secure_cookie: SecureCookiePatch,
+    auth_public_origin: Option<String>,
+    api_rate_limit_per_second: Option<f64>,
+    api_rate_limit_burst: Option<f64>,
+    exec_connect_timeout_ms: Option<u64>,
+    exec_refresh_timeout_ms: Option<u64>,
+    exec_retry_delay_ms: Option<u64>,
+    exec_retry_502_max: Option<u32>,
+    exec_retry_502_delay_ms: Option<u64>,
+    exec_retry_503_max: Option<u32>,
+    exec_retry_503_delay_ms: Option<u64>,
+    exec_retry_504_max: Option<u32>,
+    exec_retry_504_delay_ms: Option<u64>,
+    exec_backoff_base_ms: Option<u64>,
+    exec_backoff_max_ms: Option<u64>,
+    exec_backoff_level: Option<u32>,
+    exec_transient_timeout_ms: Option<u64>,
+    exec_probe_ttl_ms: Option<u64>,
+    exec_probe_max_age_ms: Option<u64>,
+}
+
+/// One value of the `authSecureCookie` tri-state on a settings write.
+///
+/// `null` clears the override back to inherit; `true`/`false` set it; an absent
+/// key leaves it alone. `Option<Option<bool>>` cannot express the `null` case —
+/// serde reads a JSON `null` as "absent" for an `Option` field — so the wire
+/// gets this untagged enum instead: absent keys take the `Leave` default, and
+/// `Clear` is declared before `Leave` so a JSON `null` matches it first.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(untagged)]
+enum SecureCookiePatch {
+    Set(bool),
+    Clear,
+    #[default]
+    Leave,
 }
 
 async fn get_settings(store: web::Data<StateStore>) -> HttpResponse {
@@ -560,6 +601,34 @@ async fn update_settings(store: web::Data<StateStore>, body: web::Bytes) -> Http
         combo_strategy: request.combo_strategy,
         combo_sticky_round_robin_limit: request.combo_sticky_round_robin_limit,
         combo_strategies: request.combo_strategies,
+        auth_session_ttl_seconds: request.auth_session_ttl_seconds,
+        auth_lockout_threshold: request.auth_lockout_threshold,
+        auth_lockout_window_seconds: request.auth_lockout_window_seconds,
+        auth_lockout_duration_seconds: request.auth_lockout_duration_seconds,
+        auth_lockout_capacity: request.auth_lockout_capacity,
+        auth_secure_cookie: match request.auth_secure_cookie {
+            SecureCookiePatch::Set(secure) => Some(Some(secure)),
+            SecureCookiePatch::Clear => Some(None),
+            SecureCookiePatch::Leave => None,
+        },
+        auth_public_origin: request.auth_public_origin,
+        api_rate_limit_per_second: request.api_rate_limit_per_second,
+        api_rate_limit_burst: request.api_rate_limit_burst,
+        exec_connect_timeout_ms: request.exec_connect_timeout_ms,
+        exec_refresh_timeout_ms: request.exec_refresh_timeout_ms,
+        exec_retry_delay_ms: request.exec_retry_delay_ms,
+        exec_retry_502_max: request.exec_retry_502_max,
+        exec_retry_502_delay_ms: request.exec_retry_502_delay_ms,
+        exec_retry_503_max: request.exec_retry_503_max,
+        exec_retry_503_delay_ms: request.exec_retry_503_delay_ms,
+        exec_retry_504_max: request.exec_retry_504_max,
+        exec_retry_504_delay_ms: request.exec_retry_504_delay_ms,
+        exec_backoff_base_ms: request.exec_backoff_base_ms,
+        exec_backoff_max_ms: request.exec_backoff_max_ms,
+        exec_backoff_level: request.exec_backoff_level,
+        exec_transient_timeout_ms: request.exec_transient_timeout_ms,
+        exec_probe_ttl_ms: request.exec_probe_ttl_ms,
+        exec_probe_max_age_ms: request.exec_probe_max_age_ms,
     };
     store_json(
         StatusCode::OK,
