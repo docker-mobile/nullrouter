@@ -77,8 +77,11 @@ pub(crate) struct SettingsClient {
     client: reqwest::Client,
     endpoint: String,
     ttl: Duration,
-    cache: Arc<Mutex<Option<(Instant, Arc<GatewaySettings>)>>>,
+    cache: Arc<Mutex<Option<CacheEntry>>>,
 }
+
+/// One cached settings projection: when it was read and what it said.
+type CacheEntry = (Instant, Arc<GatewaySettings>);
 
 impl SettingsClient {
     pub(crate) fn new(addr: SocketAddr) -> Result<Self, SettingsClientError> {
@@ -123,7 +126,7 @@ impl SettingsClient {
             }
             Err(error) => {
                 tracing::warn!(%error, "settings read failed; using the boot environment");
-                self.stale().unwrap_or_else(|| Arc::default())
+                self.stale().unwrap_or_default()
             }
         }
     }
