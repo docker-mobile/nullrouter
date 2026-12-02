@@ -197,6 +197,23 @@ impl RuntimeClient {
             body,
         })
     }
+
+    /// The live model catalogue, or `None` when the runtime is unreachable.
+    ///
+    /// The runtime serves models from connected providers and owner-added
+    /// custom entries; the dashboard catalogue relays this list.
+    pub(crate) async fn openai_models(&self) -> Option<(u16, Value)> {
+        let url = format!("{}/v1/models", self.base);
+        let response = self
+            .client
+            .get(&url)
+            .send()
+            .await
+            .inspect_err(|error| tracing::warn!(%error, "model catalogue unavailable"))
+            .ok()?;
+        let status = response.status().as_u16();
+        Some((status, response.json::<Value>().await.ok()?))
+    }
 }
 
 impl ForwardedResponse {

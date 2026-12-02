@@ -38,8 +38,27 @@ pub(super) async fn status(config: web::Data<AppConfig>) -> HttpResponse {
     )
 }
 
-pub(super) async fn api_models() -> HttpResponse {
-    responses::json(StatusCode::OK, &models::dashboard_models())
+pub(super) async fn api_models(
+    runtime: web::Data<crate::state_client::RuntimeClient>,
+) -> HttpResponse {
+    // Models come from connected providers and owner-added custom entries, which
+    // the runtime catalogue serves; this surface relays it so the dashboard and
+    // the clients read the same live list.
+    let Some((_, payload)) = runtime.openai_models().await else {
+        return responses::json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &serde_json::json!({
+                "ok": false,
+                "error": "runtime_unavailable",
+            }),
+        );
+    };
+    let data = payload
+        .get("data")
+        .and_then(|value| value.as_array())
+        .cloned()
+        .unwrap_or_default();
+    responses::json(StatusCode::OK, &models::DashboardModels::from_live(&data))
 }
 
 pub(super) async fn settings(state: web::Data<crate::state_client::StateClient>) -> HttpResponse {

@@ -1,4 +1,4 @@
-use nullrouter_contracts::model_list;
+use nullrouter_providers::models_for_provider;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -26,13 +26,17 @@ struct GeminiModel {
     name: String,
     #[serde(rename = "displayName")]
     display_name: String,
-    description: String,
+    /// The registry's own description, when it states one; omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
     #[serde(rename = "supportedGenerationMethods")]
     supported_generation_methods: Vec<&'static str>,
-    #[serde(rename = "inputTokenLimit")]
-    input_token_limit: u32,
-    #[serde(rename = "outputTokenLimit")]
-    output_token_limit: u32,
+    /// Context window, when the registry states it per model; omitted otherwise.
+    #[serde(rename = "inputTokenLimit", skip_serializing_if = "Option::is_none")]
+    input_token_limit: Option<u64>,
+    /// Output ceiling, when the registry states it per model; omitted otherwise.
+    #[serde(rename = "outputTokenLimit", skip_serializing_if = "Option::is_none")]
+    output_token_limit: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -68,18 +72,30 @@ pub(crate) fn model_info(id: &str, requested_kind: Option<&str>) -> Option<Model
     })
 }
 
+/// The Gemini-native model list, derived from the generated registry.
+///
+/// The registry is the reference data (`tools/extract-models-fetcher.py` output),
+/// so the list carries real model ids rather than a hand-populated table. Only
+/// generation models are listed: the `/v1beta` surface serves `generateContent`
+/// translation, so an embedding row would advertise methods the runtime does not
+/// answer. Token limits are omitted when the registry does not state them — an
+/// invented 128k/8k pair would read as a promise the runtime does not keep.
 pub(crate) fn gemini_models() -> GeminiModelList {
     GeminiModelList {
-        models: model_list()
-            .data
-            .into_iter()
+        models: models_for_provider("gemini")
+            .iter()
+            .filter(|model| model.kind_or_default() == "llm")
             .map(|model| GeminiModel {
                 name: format!("models/{}", model.id),
-                display_name: model.id.clone(),
-                description: format!("{} model: {}", model.owned_by, model.id),
+                display_name: if model.name.is_empty() {
+                    model.id.clone()
+                } else {
+                    model.name.clone()
+                },
+                description: model.description.clone(),
                 supported_generation_methods: vec!["generateContent", "streamGenerateContent"],
-                input_token_limit: 128_000,
-                output_token_limit: 8_192,
+                input_token_limit: model.context_length,
+                output_token_limit: model.max_output_tokens,
             })
             .collect(),
     }

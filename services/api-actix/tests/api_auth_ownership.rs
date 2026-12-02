@@ -98,17 +98,23 @@ fn assert_json_not_found(response: &TestResponse, uri: &str) -> TestResult {
 
 #[actix_rt::test]
 async fn api_health_and_models_remain_owned_by_api_service() -> TestResult {
-    // Given: health and dashboard models are established nullrouter-api routes.
+    // Given: health and dashboard models are established nullrouter-api routes; the
+    // models surface relays the runtime catalogue.
 
-    // When: clients call both routes through the API service router.
+    // When: clients call both routes through the API service router with the
+    // runtime unreachable.
     let health = request(Method::GET, "/api/health", "").await?;
     let models = request(Method::GET, "/api/models", "").await?;
 
-    // Then: both existing contracts remain available as JSON.
+    // Then: health stays 200 and the models surface reports the runtime
+    // envelope instead of collapsing to an empty list.
     assert_eq!(health.status, StatusCode::OK);
     assert_eq!(json(&health)?, serde_json::json!({ "ok": true }));
-    assert_eq!(models.status, StatusCode::OK);
-    assert!(json(&models)?.get("models").is_some_and(Value::is_array));
+    assert_eq!(models.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        json(&models)?,
+        serde_json::json!({ "ok": false, "error": "runtime_unavailable" })
+    );
     Ok(())
 }
 

@@ -170,7 +170,8 @@ async fn provider_catalog_matches_api_and_dashboard_defaults_when_requested() ->
     // When: the provider catalog is requested.
     let (status, json) = get_json("/api/catalog/providers").await?;
 
-    // Then: provider and model defaults are deterministic and dashboard-compatible.
+    // Then: provider identity is deterministic; model menus come from the runtime
+    // catalogue, never a hand-populated table.
     assert_eq!(status, StatusCode::OK);
 
     let providers = array_field(&json, "providers")?;
@@ -181,15 +182,13 @@ async fn provider_catalog_matches_api_and_dashboard_defaults_when_requested() ->
         "API key"
     );
 
-    let models = array_field(&json, "models")?;
-    let openai = item_by_id(models, "openai/gpt-5")?;
-    assert_eq!(field(openai, "provider")?, "openai");
-    assert_eq!(field(openai, "fullModel")?, "openai/gpt-5");
-    assert_eq!(field(openai, "alias")?, "gpt-5");
-
-    let openai_models = field(&json, "openaiModels")?;
-    assert_eq!(field(openai_models, "object")?, "list");
-    let data = array_field(openai_models, "data")?;
-    assert!(item_by_id(data, "anthropic/claude-sonnet-4.5").is_ok());
+    assert!(
+        json.get("models").is_none(),
+        "models must not be hand-populated"
+    );
+    assert!(
+        json.get("openaiModels").is_none(),
+        "openaiModels must not be hand-populated"
+    );
     Ok(())
 }

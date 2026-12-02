@@ -1,12 +1,12 @@
 use serde::Serialize;
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct DashboardModelEntry {
-    provider: &'static str,
-    model: &'static str,
+    provider: String,
+    model: String,
     #[serde(rename = "fullModel")]
-    full_model: &'static str,
-    alias: &'static str,
+    full_model: String,
+    alias: String,
     caps: ModelCapabilities,
 }
 
@@ -17,64 +17,42 @@ struct ModelCapabilities {
     reasoning: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub(super) struct DashboardModels {
-    models: &'static [DashboardModelEntry],
+    models: Vec<DashboardModelEntry>,
 }
 
-const MODEL_CAPS_DEFAULT: ModelCapabilities = ModelCapabilities {
-    vision: false,
-    search: false,
-    reasoning: false,
-};
-
-const DASHBOARD_MODELS_ARRAY: [DashboardModelEntry; 6] = [
-    DashboardModelEntry {
-        provider: "openai",
-        model: "gpt-5",
-        full_model: "openai/gpt-5",
-        alias: "gpt-5",
-        caps: MODEL_CAPS_DEFAULT,
-    },
-    DashboardModelEntry {
-        provider: "anthropic",
-        model: "claude-sonnet-4.5",
-        full_model: "anthropic/claude-sonnet-4.5",
-        alias: "claude-sonnet-4.5",
-        caps: MODEL_CAPS_DEFAULT,
-    },
-    DashboardModelEntry {
-        provider: "gemini",
-        model: "gemini-3.8-flash",
-        full_model: "gemini/gemini-3.8-flash",
-        alias: "gemini-3.8-flash",
-        caps: MODEL_CAPS_DEFAULT,
-    },
-    DashboardModelEntry {
-        provider: "github",
-        model: "gpt-4.1",
-        full_model: "github/gpt-4.1",
-        alias: "gpt-4.1",
-        caps: MODEL_CAPS_DEFAULT,
-    },
-    DashboardModelEntry {
-        provider: "kiro",
-        model: "claude-sonnet-4.5",
-        full_model: "kiro/claude-sonnet-4.5",
-        alias: "claude-sonnet-4.5",
-        caps: MODEL_CAPS_DEFAULT,
-    },
-    DashboardModelEntry {
-        provider: "opencode",
-        model: "sonnet",
-        full_model: "opencode/sonnet",
-        alias: "sonnet",
-        caps: MODEL_CAPS_DEFAULT,
-    },
-];
-
-pub(super) const fn dashboard_models() -> DashboardModels {
-    DashboardModels {
-        models: &DASHBOARD_MODELS_ARRAY,
+impl DashboardModels {
+    /// Build from the runtime catalogue's `data` rows (the OpenAI-compatible
+    /// `/v1/models` payload). Models come from connected providers and
+    /// owner-added custom entries — never a hand-populated table.
+    pub(super) fn from_live(data: &[serde_json::Value]) -> Self {
+        let models = data
+            .iter()
+            .filter_map(|row| {
+                let id = row.get("id")?.as_str()?;
+                let (provider, model) = match id.split_once('/') {
+                    Some((provider, model)) => (provider.to_owned(), model.to_owned()),
+                    None => (String::new(), id.to_owned()),
+                };
+                let caps = nullrouter_providers::capabilities_for_model(&provider, &model);
+                Some(DashboardModelEntry {
+                    provider,
+                    alias: model.clone(),
+                    model,
+                    full_model: id.to_owned(),
+                    caps: ModelCapabilities {
+                        vision: caps.vision,
+                        search: caps.search,
+                        reasoning: caps.reasoning,
+                    },
+                })
+            })
+            .collect();
+        Self { models }
     }
+}
+
+pub(super) const fn unavailable() -> DashboardModels {
+    DashboardModels { models: Vec::new() }
 }

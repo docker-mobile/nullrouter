@@ -33,15 +33,6 @@ const DASHBOARD_BASIC_CHAT_ROUTES: [&str; 24] = [
     "/dashboard/endpoint",
 ];
 
-const MODEL_DEFAULTS: [&str; 6] = [
-    "openai/gpt-5",
-    "anthropic/claude-sonnet-4.5",
-    "gemini/gemini-2.5-pro",
-    "github/gpt-4.1",
-    "kiro/claude-sonnet-4.5",
-    "opencode/sonnet",
-];
-
 async fn get_json(uri: &str) -> TestResult<(StatusCode, Value)> {
     let app = test::init_service(App::new().configure(configure)).await;
     let req = test::TestRequest::get().uri(uri).to_request();
@@ -119,33 +110,26 @@ async fn route_catalog_includes_basic_chat_ownership_when_requested() -> TestRes
 }
 
 #[actix_web::test]
-async fn provider_catalog_keeps_basic_chat_model_defaults_when_requested() -> TestResult {
-    // Given: Basic Chat model menus are derived from catalog defaults.
+async fn provider_catalog_serves_provider_identity_only() -> TestResult {
+    // Given: model menus come from connected providers (the runtime catalogue), never
+    // from a hand-populated table — the catalog serves provider identity only.
 
     // When: the provider catalog is requested.
     let (status, json) = get_json("/api/catalog/providers").await?;
 
-    // Then: dashboard models and OpenAI-compatible model defaults stay in sync.
+    // Then: the providers are present and the model surfaces are gone.
     assert_eq!(status, StatusCode::OK);
     let providers = array_field(&json, "providers")?;
     for provider_id in ["openai", "anthropic", "gemini", "openrouter"] {
         assert!(item_by_id(providers, provider_id).is_ok());
     }
-
-    let models = array_field(&json, "models")?;
-    assert_eq!(models.len(), MODEL_DEFAULTS.len());
-    for model_id in MODEL_DEFAULTS {
-        let model = item_by_id(models, model_id)?;
-        assert_eq!(field(model, "fullModel")?, model_id);
-        assert_eq!(field(model, "id")?, model_id);
-    }
-
-    let openai_models = field(&json, "openaiModels")?;
-    assert_eq!(field(openai_models, "object")?, "list");
-    let data = array_field(openai_models, "data")?;
-    assert_eq!(data.len(), MODEL_DEFAULTS.len());
-    for model_id in MODEL_DEFAULTS {
-        assert_eq!(field(item_by_id(data, model_id)?, "object")?, "model");
-    }
+    assert!(
+        json.get("models").is_none(),
+        "models must not be hand-populated"
+    );
+    assert!(
+        json.get("openaiModels").is_none(),
+        "openaiModels must not be hand-populated"
+    );
     Ok(())
 }

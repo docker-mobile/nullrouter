@@ -214,7 +214,6 @@ async fn streaming_chat_request_returns_sse_error_frame() -> TestResult {
 async fn requested_bootstrap_routes_return_expected_shapes() -> TestResult {
     let routes = [
         ("/api/status", "ok"),
-        ("/api/models", "models"),
         ("/api/keys", "keys"),
         ("/api/providers/client", "connections"),
     ];
@@ -227,6 +226,19 @@ async fn requested_bootstrap_routes_return_expected_shapes() -> TestResult {
             "{uri} response should include {required_field}"
         );
     }
+    Ok(())
+}
+
+#[actix_rt::test]
+async fn models_relays_the_runtime_catalogue_and_reports_unavailable_without_it() -> TestResult {
+    // The runtime serves models from connected providers and owner-added
+    // custom entries; the dashboard catalogue relays that live list. With the
+    // runtime unreachable, the honest answer is 503 naming the gap — never a
+    // hand-populated stub.
+    let (status, json) = get_json("/api/models").await?;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(field(&json, "error")?, "runtime_unavailable");
     Ok(())
 }
 

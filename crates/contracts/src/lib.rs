@@ -18,15 +18,6 @@ pub use errors::{
 };
 pub use mcp::{BRIDGEABLE_PLUGINS, BridgeablePlugin, bridgeable_plugin};
 
-const MODEL_ROWS: [(&str, &str); 6] = [
-    ("openai/gpt-5", "openai"),
-    ("anthropic/claude-sonnet-4.5", "anthropic"),
-    ("gemini/gemini-2.5-pro", "gemini"),
-    ("github/gpt-4.1", "github"),
-    ("kiro/claude-sonnet-4.5", "kiro"),
-    ("opencode/sonnet", "opencode"),
-];
-
 const PROVIDER_ROWS: [(&str, &str, &str); 4] = [
     ("Claude", "/providers/claude.png", "OAuth-ready reference"),
     ("Codex", "/providers/codex.png", "Token import reference"),
@@ -113,20 +104,6 @@ pub struct ProviderClientTotals {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ModelEntry {
-    pub id: String,
-    pub object: String,
-    #[serde(rename = "owned_by")]
-    pub owned_by: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ModelList {
-    pub object: String,
-    pub data: Vec<ModelEntry>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChatRequest {
     pub model: Option<String>,
     pub stream: Option<bool>,
@@ -191,20 +168,6 @@ pub const fn providers_client_response() -> ProviderClientResponse {
     }
 }
 
-pub fn model_list() -> ModelList {
-    ModelList {
-        object: "list".to_owned(),
-        data: MODEL_ROWS
-            .iter()
-            .map(|(id, owner)| ModelEntry {
-                id: (*id).to_owned(),
-                object: "model".to_owned(),
-                owned_by: (*owner).to_owned(),
-            })
-            .collect(),
-    }
-}
-
 pub fn dashboard_providers() -> Vec<DashboardProvider> {
     PROVIDER_ROWS
         .iter()
@@ -219,19 +182,9 @@ pub fn dashboard_providers() -> Vec<DashboardProvider> {
 #[cfg(test)]
 mod tests {
     use super::{
-        auth_status_response, invalid_request_error, model_list, provider_execution_error,
+        auth_status_response, invalid_request_error, provider_execution_error,
         responses_failed_event,
     };
-
-    #[test]
-    fn model_list_is_openai_compatible() {
-        let models = model_list();
-
-        assert_eq!(models.object, "list");
-        assert_eq!(models.data.len(), 6);
-        assert!(models.data.iter().any(|model| model.id == "openai/gpt-5"));
-        assert!(models.data.iter().all(|model| model.object == "model"));
-    }
 
     #[test]
     fn auth_status_matches_reference_fallback() {
