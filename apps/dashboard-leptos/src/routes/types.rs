@@ -127,7 +127,8 @@ pub struct UsageLive {
     pub estimated_cost: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, Default, PartialEq, Eq)]
+/// PartialEq only: the rate-limit knobs are `f64` on the wire, and `f64` is not `Eq`.
+#[derive(Clone, Debug, Deserialize, Serialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
     #[serde(default)]
@@ -193,6 +194,60 @@ pub struct SettingsView {
     pub combo_strategy: Option<String>,
     #[serde(default)]
     pub combo_sticky_round_robin_limit: Option<u32>,
+    // ── the deeper knobs (auth, edge rate limit, execution tuning) ──
+    //
+    // Every numeric arrives from the projection with its boot constant resolved by the
+    // store; 0 on the wire means "the consumer falls back", and a save sends back what
+    // the page showed, never a guessed default.
+    #[serde(default)]
+    pub auth_session_ttl_seconds: u64,
+    #[serde(default)]
+    pub auth_lockout_threshold: u32,
+    #[serde(default)]
+    pub auth_lockout_window_seconds: u64,
+    #[serde(default)]
+    pub auth_lockout_duration_seconds: u64,
+    #[serde(default)]
+    pub auth_lockout_capacity: u64,
+    /// `None` keeps the production guard; an explicit `true`/`false` overrides it.
+    #[serde(default)]
+    pub auth_secure_cookie: Option<bool>,
+    #[serde(default)]
+    pub auth_public_origin: String,
+    #[serde(default)]
+    pub api_rate_limit_per_second: f64,
+    #[serde(default)]
+    pub api_rate_limit_burst: f64,
+    #[serde(default)]
+    pub exec_connect_timeout_ms: u64,
+    #[serde(default)]
+    pub exec_refresh_timeout_ms: u64,
+    #[serde(default)]
+    pub exec_retry_delay_ms: u64,
+    #[serde(default)]
+    pub exec_retry_502_max: u32,
+    #[serde(default)]
+    pub exec_retry_502_delay_ms: u64,
+    #[serde(default)]
+    pub exec_retry_503_max: u32,
+    #[serde(default)]
+    pub exec_retry_503_delay_ms: u64,
+    #[serde(default)]
+    pub exec_retry_504_max: u32,
+    #[serde(default)]
+    pub exec_retry_504_delay_ms: u64,
+    #[serde(default)]
+    pub exec_backoff_base_ms: u64,
+    #[serde(default)]
+    pub exec_backoff_max_ms: u64,
+    #[serde(default)]
+    pub exec_backoff_level: u32,
+    #[serde(default)]
+    pub exec_transient_timeout_ms: u64,
+    #[serde(default)]
+    pub exec_probe_ttl_ms: u64,
+    #[serde(default)]
+    pub exec_probe_max_age_ms: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, Default)]
@@ -308,6 +363,59 @@ pub struct SettingsPatch {
     pub saml_attribute_email: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saml_attribute_name: Option<String>,
+    // ── the deeper knobs ──
+    //
+    // Every field optional and omitted when unchanged, because the store treats a key
+    // being present as "set this". Sending a 0 would resolve to the consumer's boot
+    // constant, so a card sends only what its controls showed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_session_ttl_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_lockout_threshold: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_lockout_window_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_lockout_duration_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_lockout_capacity: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_secure_cookie: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_public_origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_rate_limit_per_second: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_rate_limit_burst: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exec_connect_timeout_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exec_refresh_timeout_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exec_retry_delay_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exec_retry_502_max: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exec_retry_502_delay_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exec_retry_503_max: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exec_retry_503_delay_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exec_retry_504_max: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exec_retry_504_delay_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exec_backoff_base_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exec_backoff_max_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exec_backoff_level: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exec_transient_timeout_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exec_probe_ttl_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exec_probe_max_age_ms: Option<u64>,
 }
 
 /// One combo's stored strategy override, round-tripped whole.

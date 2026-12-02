@@ -35,13 +35,19 @@ const SECURITY_SECTION: &str = "settings-security";
 const ACCESS_SECTION: &str = "settings-access";
 const TOKEN_SAVER_SECTION: &str = "settings-token-saver";
 const ROUTING_SECTION: &str = "settings-routing";
+const AUTHENTICATION_SECTION: &str = "settings-authentication";
+const RATE_LIMIT_SECTION: &str = "settings-rate-limit";
+const EXECUTION_SECTION: &str = "settings-execution";
 
 /// Every section the page renders.
-const SECTIONS: [&str; 4] = [
+const SECTIONS: [&str; 7] = [
     SECURITY_SECTION,
     ACCESS_SECTION,
     TOKEN_SAVER_SECTION,
     ROUTING_SECTION,
+    AUTHENTICATION_SECTION,
+    RATE_LIMIT_SECTION,
+    EXECUTION_SECTION,
 ];
 
 /// The whole number a numeric field carries: `None` when the text does not parse.
@@ -56,6 +62,95 @@ fn parse_numeric<T: std::str::FromStr>(raw: &str) -> Option<T> {
 fn security_patch(require_api_key: bool) -> SettingsPatch {
     SettingsPatch {
         require_api_key: Some(require_api_key),
+        ..SettingsPatch::default()
+    }
+}
+
+/// The secure-cookie ladder, as the store documents it: inherit (the production guard),
+/// always, or never.
+fn secure_cookie_options() -> Vec<(String, String)> {
+    vec![
+        ("inherit".to_owned(), "Inherit".to_owned()),
+        ("always".to_owned(), "Always secure".to_owned()),
+        ("never".to_owned(), "Never secure".to_owned()),
+    ]
+}
+
+/// The write the Authentication card sends: the session lifetime, the lockout policy,
+/// the secure-cookie ladder, and the redirect origin.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the card's controls are one policy; splitting the write would save a partial policy"
+)]
+fn authentication_patch(
+    session_ttl: u64,
+    lockout_threshold: u32,
+    lockout_window: u64,
+    lockout_duration: u64,
+    lockout_capacity: u64,
+    secure_cookie: Option<bool>,
+    public_origin: String,
+) -> SettingsPatch {
+    SettingsPatch {
+        auth_session_ttl_seconds: Some(session_ttl),
+        auth_lockout_threshold: Some(lockout_threshold),
+        auth_lockout_window_seconds: Some(lockout_window),
+        auth_lockout_duration_seconds: Some(lockout_duration),
+        auth_lockout_capacity: Some(lockout_capacity),
+        auth_secure_cookie: secure_cookie,
+        auth_public_origin: Some(public_origin),
+        ..SettingsPatch::default()
+    }
+}
+
+/// The write the Rate limit card sends: the two edge numerics.
+fn rate_limit_patch(per_second: f64, burst: f64) -> SettingsPatch {
+    SettingsPatch {
+        api_rate_limit_per_second: Some(per_second),
+        api_rate_limit_burst: Some(burst),
+        ..SettingsPatch::default()
+    }
+}
+
+/// The write the Execution tuning card sends: one write carries the whole policy,
+/// because the consumers read the knobs together per routing context.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the tuning is one policy; a partial write would mix boot constants with overrides"
+)]
+fn execution_patch(
+    connect_timeout: u64,
+    refresh_timeout: u64,
+    retry_delay: u64,
+    retry_502_max: u32,
+    retry_502_delay: u64,
+    retry_503_max: u32,
+    retry_503_delay: u64,
+    retry_504_max: u32,
+    retry_504_delay: u64,
+    backoff_base: u64,
+    backoff_max: u64,
+    backoff_level: u32,
+    transient: u64,
+    probe_timeout: u64,
+    probe_ttl: u64,
+) -> SettingsPatch {
+    SettingsPatch {
+        exec_connect_timeout_ms: Some(connect_timeout),
+        exec_refresh_timeout_ms: Some(refresh_timeout),
+        exec_retry_delay_ms: Some(retry_delay),
+        exec_retry_502_max: Some(retry_502_max),
+        exec_retry_502_delay_ms: Some(retry_502_delay),
+        exec_retry_503_max: Some(retry_503_max),
+        exec_retry_503_delay_ms: Some(retry_503_delay),
+        exec_retry_504_max: Some(retry_504_max),
+        exec_retry_504_delay_ms: Some(retry_504_delay),
+        exec_backoff_base_ms: Some(backoff_base),
+        exec_backoff_max_ms: Some(backoff_max),
+        exec_backoff_level: Some(backoff_level),
+        exec_transient_timeout_ms: Some(transient),
+        exec_probe_ttl_ms: Some(probe_timeout),
+        exec_probe_max_age_ms: Some(probe_ttl),
         ..SettingsPatch::default()
     }
 }
@@ -140,6 +235,15 @@ pub fn Settings() -> impl IntoView {
                             <div class="space-y-4">
                                 <section id=ROUTING_SECTION>
                                     <RoutingCard data=data.clone() reload=reload />
+                                </section>
+                                <section id=AUTHENTICATION_SECTION>
+                                    <AuthenticationCard data=data.clone() reload=reload />
+                                </section>
+                                <section id=RATE_LIMIT_SECTION>
+                                    <RateLimitCard data=data.clone() reload=reload />
+                                </section>
+                                <section id=EXECUTION_SECTION>
+                                    <ExecutionTuningCard data=data.clone() reload=reload />
                                 </section>
                                 <ApiKeysCard />
                             </div>
@@ -909,6 +1013,558 @@ fn MigrateCard() -> impl IntoView {
     }
 }
 
+/// Whether one execution-tuning control holds a refused value.
+fn unparsed(numbers: &[Option<u64>], index: usize) -> bool {
+    numbers.get(index).is_some_and(std::option::Option::is_none)
+}
+
+/// The secure-cookie wire value a ladder choice reads as.
+fn secure_cookie_value(choice: &str) -> Option<bool> {
+    match choice {
+        "always" => Some(true),
+        "never" => Some(false),
+        _ => None,
+    }
+}
+
+/// Authentication: the dashboard session lifetime, the sign-in lockout policy, the
+/// secure-cookie ladder, and the redirect origin the auth service builds URIs from.
+#[component]
+fn AuthenticationCard(
+    data: SettingsView,
+    reload: impl Fn() + Copy + 'static + Send + Sync,
+) -> impl IntoView {
+    let (session_ttl, set_session_ttl) = signal(data.auth_session_ttl_seconds.to_string());
+    let (threshold, set_threshold) = signal(data.auth_lockout_threshold.to_string());
+    let (window, set_window) = signal(data.auth_lockout_window_seconds.to_string());
+    let (duration, set_duration) = signal(data.auth_lockout_duration_seconds.to_string());
+    let (capacity, set_capacity) = signal(data.auth_lockout_capacity.to_string());
+    let (secure, set_secure) = signal(match data.auth_secure_cookie {
+        Some(true) => "always".to_owned(),
+        Some(false) => "never".to_owned(),
+        None => "inherit".to_owned(),
+    });
+    let (origin, set_origin) = signal(data.auth_public_origin);
+    let (save, set_save) = signal(Save::Idle);
+
+    let numbers = Memo::new(move |_| {
+        (
+            parse_numeric::<u64>(&session_ttl.get()),
+            parse_numeric::<u32>(&threshold.get()),
+            parse_numeric::<u64>(&window.get()),
+            parse_numeric::<u64>(&duration.get()),
+            parse_numeric::<u64>(&capacity.get()),
+        )
+    });
+    let numbers_valid = Memo::new(move |_| {
+        let (session_ttl, threshold, window, duration, capacity) = numbers.get();
+        session_ttl.is_some()
+            && threshold.is_some()
+            && window.is_some()
+            && duration.is_some()
+            && capacity.is_some()
+    });
+
+    let save_fields = move || {
+        if save.get().is_saving() {
+            return;
+        }
+        let (session_ttl, threshold, window, duration, capacity) = numbers.get_untracked();
+        let (Some(session_ttl), Some(threshold), Some(window), Some(duration), Some(capacity)) =
+            (session_ttl, threshold, window, duration, capacity)
+        else {
+            return;
+        };
+        let Ok(body) = encode(&authentication_patch(
+            session_ttl,
+            threshold,
+            window,
+            duration,
+            capacity,
+            secure_cookie_value(&secure.get_untracked()),
+            origin.get_untracked(),
+        )) else {
+            return;
+        };
+        submit(
+            set_save,
+            move || async move { put("/api/settings", &body).await },
+            move |_| reload(),
+        );
+    };
+
+    view! {
+        <Card>
+            <CardHeader>
+                <div class="space-y-1">
+                    <CardTitle>"Authentication"</CardTitle>
+                    <CardDescription>
+                        "Session lifetime, sign-in lockout, and cookie policy."
+                    </CardDescription>
+                </div>
+            </CardHeader>
+            <CardContent class="space-y-3">
+                <div class="grid gap-3 sm:grid-cols-2">
+                    <Field
+                        label="Session lifetime (s)"
+                        description="How long a dashboard sign-in lasts."
+                    >
+                        <Input
+                            input_type="number"
+                            value=Signal::derive(move || session_ttl.get())
+                            on_input=Callback::new(move |value| set_session_ttl.set(value))
+                            invalid=Signal::derive(move || numbers.get().0.is_none())
+                            autocomplete="off"
+                        />
+                    </Field>
+                    <Field
+                        label="Lockout threshold"
+                        description="Failed sign-ins before an address locks out."
+                    >
+                        <Input
+                            input_type="number"
+                            value=Signal::derive(move || threshold.get())
+                            on_input=Callback::new(move |value| set_threshold.set(value))
+                            invalid=Signal::derive(move || numbers.get().1.is_none())
+                            autocomplete="off"
+                        />
+                    </Field>
+                </div>
+                <div class="grid gap-3 sm:grid-cols-2">
+                    <Field
+                        label="Lockout window (s)"
+                        description="Sliding window that counts failures."
+                    >
+                        <Input
+                            input_type="number"
+                            value=Signal::derive(move || window.get())
+                            on_input=Callback::new(move |value| set_window.set(value))
+                            invalid=Signal::derive(move || numbers.get().2.is_none())
+                            autocomplete="off"
+                        />
+                    </Field>
+                    <Field
+                        label="Lockout duration (s)"
+                        description="How long an address stays locked."
+                    >
+                        <Input
+                            input_type="number"
+                            value=Signal::derive(move || duration.get())
+                            on_input=Callback::new(move |value| set_duration.set(value))
+                            invalid=Signal::derive(move || numbers.get().3.is_none())
+                            autocomplete="off"
+                        />
+                    </Field>
+                </div>
+                <div class="grid gap-3 sm:grid-cols-2">
+                    <Field
+                        label="Lockout capacity"
+                        description="Distinct addresses the lockout tracks."
+                    >
+                        <Input
+                            input_type="number"
+                            value=Signal::derive(move || capacity.get())
+                            on_input=Callback::new(move |value| set_capacity.set(value))
+                            invalid=Signal::derive(move || numbers.get().4.is_none())
+                            autocomplete="off"
+                        />
+                    </Field>
+                    <Field
+                        label="Secure cookies"
+                        description="Inherit keeps the production guard."
+                    >
+                        <Select
+                            value=Signal::derive(move || secure.get())
+                            options=Signal::derive(secure_cookie_options)
+                            on_change=Callback::new(move |picked| set_secure.set(picked))
+                            aria_label="Secure cookie policy"
+                            disabled=Signal::derive(move || false)
+                        />
+                    </Field>
+                </div>
+                <Field
+                    label="Public origin"
+                    description="Origin used to build redirect URIs; empty leaves it unset."
+                >
+                    <Input
+                        input_type="text"
+                        value=Signal::derive(move || origin.get())
+                        on_input=Callback::new(move |value| set_origin.set(value))
+                        invalid=Signal::derive(move || false)
+                        autocomplete="off"
+                    />
+                </Field>
+                <SaveError save=save />
+            </CardContent>
+            <SaveFooter
+                save=save
+                holds=Signal::derive(move || !numbers_valid.get())
+                on_save=Callback::new(move |()| save_fields())
+            />
+        </Card>
+    }
+}
+
+/// Rate limit: the two edge numerics on `/api/*`.
+#[component]
+fn RateLimitCard(
+    data: SettingsView,
+    reload: impl Fn() + Copy + 'static + Send + Sync,
+) -> impl IntoView {
+    let (per_second, set_per_second) = signal(data.api_rate_limit_per_second.to_string());
+    let (burst, set_burst) = signal(data.api_rate_limit_burst.to_string());
+    let (save, set_save) = signal(Save::Idle);
+
+    let numbers = Memo::new(move |_| {
+        (
+            parse_numeric::<f64>(&per_second.get()),
+            parse_numeric::<f64>(&burst.get()),
+        )
+    });
+    let numbers_valid = Memo::new(move |_| {
+        let (per_second, burst) = numbers.get();
+        per_second.is_some() && burst.is_some()
+    });
+
+    let save_fields = move || {
+        if save.get().is_saving() {
+            return;
+        }
+        let (per_second, burst) = numbers.get_untracked();
+        let (Some(per_second), Some(burst)) = (per_second, burst) else {
+            return;
+        };
+        let Ok(body) = encode(&rate_limit_patch(per_second, burst)) else {
+            return;
+        };
+        submit(
+            set_save,
+            move || async move { put("/api/settings", &body).await },
+            move |_| reload(),
+        );
+    };
+
+    view! {
+        <Card>
+            <CardHeader>
+                <div class="space-y-1">
+                    <CardTitle>"Rate limit"</CardTitle>
+                    <CardDescription>
+                        "Control-plane throttling on `/api/*`; zero turns it off."
+                    </CardDescription>
+                </div>
+            </CardHeader>
+            <CardContent class="space-y-3">
+                <div class="grid gap-3 sm:grid-cols-2">
+                    <Field
+                        label="Requests per second"
+                        description="Sustained control-plane rate; zero turns it off."
+                    >
+                        <Input
+                            input_type="number"
+                            value=Signal::derive(move || per_second.get())
+                            on_input=Callback::new(move |value| set_per_second.set(value))
+                            invalid=Signal::derive(move || numbers.get().0.is_none())
+                            autocomplete="off"
+                        />
+                    </Field>
+                    <Field
+                        label="Burst"
+                        description="Requests one caller may spend at once."
+                    >
+                        <Input
+                            input_type="number"
+                            value=Signal::derive(move || burst.get())
+                            on_input=Callback::new(move |value| set_burst.set(value))
+                            invalid=Signal::derive(move || numbers.get().1.is_none())
+                            autocomplete="off"
+                        />
+                    </Field>
+                </div>
+                <SaveError save=save />
+            </CardContent>
+            <SaveFooter
+                save=save
+                holds=Signal::derive(move || !numbers_valid.get())
+                on_save=Callback::new(move |()| save_fields())
+            />
+        </Card>
+    }
+}
+
+/// Execution tuning: the upstream call, retry, backoff, and probe policy, applied per
+/// routing-context read by the runtime.
+#[component]
+fn ExecutionTuningCard(
+    data: SettingsView,
+    reload: impl Fn() + Copy + 'static + Send + Sync,
+) -> impl IntoView {
+    let (connect_timeout, set_connect_timeout) = signal(data.exec_connect_timeout_ms.to_string());
+    let (refresh_timeout, set_refresh_timeout) = signal(data.exec_refresh_timeout_ms.to_string());
+    let (retry_delay, set_retry_delay) = signal(data.exec_retry_delay_ms.to_string());
+    let (retry_502_max, set_retry_502_max) = signal(data.exec_retry_502_max.to_string());
+    let (retry_502_delay, set_retry_502_delay) = signal(data.exec_retry_502_delay_ms.to_string());
+    let (retry_503_max, set_retry_503_max) = signal(data.exec_retry_503_max.to_string());
+    let (retry_503_delay, set_retry_503_delay) = signal(data.exec_retry_503_delay_ms.to_string());
+    let (retry_504_max, set_retry_504_max) = signal(data.exec_retry_504_max.to_string());
+    let (retry_504_delay, set_retry_504_delay) = signal(data.exec_retry_504_delay_ms.to_string());
+    let (backoff_base, set_backoff_base) = signal(data.exec_backoff_base_ms.to_string());
+    let (backoff_max, set_backoff_max) = signal(data.exec_backoff_max_ms.to_string());
+    let (backoff_level, set_backoff_level) = signal(data.exec_backoff_level.to_string());
+    let (transient, set_transient) = signal(data.exec_transient_timeout_ms.to_string());
+    let (probe_timeout, set_probe_timeout) = signal(data.exec_probe_ttl_ms.to_string());
+    let (probe_ttl, set_probe_ttl) = signal(data.exec_probe_max_age_ms.to_string());
+    let (save, set_save) = signal(Save::Idle);
+
+    let numbers = Memo::new(move |_| {
+        vec![
+            parse_numeric::<u64>(&connect_timeout.get()),
+            parse_numeric::<u64>(&refresh_timeout.get()),
+            parse_numeric::<u64>(&retry_delay.get()),
+            parse_numeric::<u64>(&retry_502_max.get()),
+            parse_numeric::<u64>(&retry_502_delay.get()),
+            parse_numeric::<u64>(&retry_503_max.get()),
+            parse_numeric::<u64>(&retry_503_delay.get()),
+            parse_numeric::<u64>(&retry_504_max.get()),
+            parse_numeric::<u64>(&retry_504_delay.get()),
+            parse_numeric::<u64>(&backoff_base.get()),
+            parse_numeric::<u64>(&backoff_max.get()),
+            parse_numeric::<u64>(&backoff_level.get()),
+            parse_numeric::<u64>(&transient.get()),
+            parse_numeric::<u64>(&probe_timeout.get()),
+            parse_numeric::<u64>(&probe_ttl.get()),
+        ]
+    });
+    let numbers_valid = Memo::new(move |_| numbers.get().into_iter().all(|value| value.is_some()));
+
+    let save_fields = move || {
+        if save.get().is_saving() {
+            return;
+        }
+        let parsed = numbers.get_untracked();
+        if parsed.iter().any(std::option::Option::is_none) {
+            return;
+        }
+        let value = |i: usize| parsed.get(i).copied().flatten().unwrap_or_default();
+        let budget = |i: usize| u32::try_from(value(i)).ok();
+        let (Some(r502m), Some(r503m), Some(r504m), Some(bl)) =
+            (budget(3), budget(5), budget(7), budget(11))
+        else {
+            return;
+        };
+        let Ok(body) = encode(&execution_patch(
+            value(0),
+            value(1),
+            value(2),
+            r502m,
+            value(4),
+            r503m,
+            value(6),
+            r504m,
+            value(8),
+            value(9),
+            value(10),
+            bl,
+            value(12),
+            value(13),
+            value(14),
+        )) else {
+            return;
+        };
+        submit(
+            set_save,
+            move || async move { put("/api/settings", &body).await },
+            move |_| reload(),
+        );
+    };
+
+    view! {
+        <Card>
+            <CardHeader>
+                <div class="space-y-1">
+                    <CardTitle>"Execution tuning"</CardTitle>
+                    <CardDescription>
+                        "Upstream call, retry, backoff, and probe policy; zero means the built-in constant."
+                    </CardDescription>
+                </div>
+            </CardHeader>
+            <CardContent class="space-y-3">
+                <div class="grid gap-3 sm:grid-cols-2">
+                    <Field
+                        label="Call timeout (ms)"
+                        description="Per-provider timeout when the registry declares none."
+                    >
+                        <Input
+                            input_type="number"
+                            value=Signal::derive(move || connect_timeout.get())
+                            on_input=Callback::new(move |value| set_connect_timeout.set(value))
+                            invalid=Signal::derive(move || unparsed(&numbers.get(), 0))
+                            autocomplete="off"
+                        />
+                    </Field>
+                    <Field
+                        label="Token exchange timeout (ms)"
+                        description="A stalled refresh stalls the request behind it."
+                    >
+                        <Input
+                            input_type="number"
+                            value=Signal::derive(move || refresh_timeout.get())
+                            on_input=Callback::new(move |value| set_refresh_timeout.set(value))
+                            invalid=Signal::derive(move || unparsed(&numbers.get(), 1))
+                            autocomplete="off"
+                        />
+                    </Field>
+                </div>
+                <div class="grid gap-3 sm:grid-cols-2">
+                    <Field
+                        label="Retry delay (ms)"
+                        description="Delay between same-URL retries."
+                    >
+                        <Input
+                            input_type="number"
+                            value=Signal::derive(move || retry_delay.get())
+                            on_input=Callback::new(move |value| set_retry_delay.set(value))
+                            invalid=Signal::derive(move || unparsed(&numbers.get(), 2))
+                            autocomplete="off"
+                        />
+                    </Field>
+                    <Field
+                        label="Transient cooldown (ms)"
+                        description="Cooldown for unmatched upstream errors."
+                    >
+                        <Input
+                            input_type="number"
+                            value=Signal::derive(move || transient.get())
+                            on_input=Callback::new(move |value| set_transient.set(value))
+                            invalid=Signal::derive(move || unparsed(&numbers.get(), 12))
+                            autocomplete="off"
+                        />
+                    </Field>
+                </div>
+                <div class="grid gap-3 sm:grid-cols-3">
+                    <Field label="502 retries">
+                        <Input
+                            input_type="number"
+                            value=Signal::derive(move || retry_502_max.get())
+                            on_input=Callback::new(move |value| set_retry_502_max.set(value))
+                            invalid=Signal::derive(move || unparsed(&numbers.get(), 3))
+                            autocomplete="off"
+                        />
+                    </Field>
+                    <Field label="502 delay (ms)">
+                        <Input
+                            input_type="number"
+                            value=Signal::derive(move || retry_502_delay.get())
+                            on_input=Callback::new(move |value| set_retry_502_delay.set(value))
+                            invalid=Signal::derive(move || unparsed(&numbers.get(), 4))
+                            autocomplete="off"
+                        />
+                    </Field>
+                    <Field label="503 retries">
+                        <Input
+                            input_type="number"
+                            value=Signal::derive(move || retry_503_max.get())
+                            on_input=Callback::new(move |value| set_retry_503_max.set(value))
+                            invalid=Signal::derive(move || unparsed(&numbers.get(), 5))
+                            autocomplete="off"
+                        />
+                    </Field>
+                </div>
+                <div class="grid gap-3 sm:grid-cols-3">
+                    <Field label="503 delay (ms)">
+                        <Input
+                            input_type="number"
+                            value=Signal::derive(move || retry_503_delay.get())
+                            on_input=Callback::new(move |value| set_retry_503_delay.set(value))
+                            invalid=Signal::derive(move || unparsed(&numbers.get(), 6))
+                            autocomplete="off"
+                        />
+                    </Field>
+                    <Field label="504 retries">
+                        <Input
+                            input_type="number"
+                            value=Signal::derive(move || retry_504_max.get())
+                            on_input=Callback::new(move |value| set_retry_504_max.set(value))
+                            invalid=Signal::derive(move || unparsed(&numbers.get(), 7))
+                            autocomplete="off"
+                        />
+                    </Field>
+                    <Field label="504 delay (ms)">
+                        <Input
+                            input_type="number"
+                            value=Signal::derive(move || retry_504_delay.get())
+                            on_input=Callback::new(move |value| set_retry_504_delay.set(value))
+                            invalid=Signal::derive(move || unparsed(&numbers.get(), 8))
+                            autocomplete="off"
+                        />
+                    </Field>
+                </div>
+                <div class="grid gap-3 sm:grid-cols-3">
+                    <Field label="Backoff base (ms)">
+                        <Input
+                            input_type="number"
+                            value=Signal::derive(move || backoff_base.get())
+                            on_input=Callback::new(move |value| set_backoff_base.set(value))
+                            invalid=Signal::derive(move || unparsed(&numbers.get(), 9))
+                            autocomplete="off"
+                        />
+                    </Field>
+                    <Field label="Backoff ceiling (ms)">
+                        <Input
+                            input_type="number"
+                            value=Signal::derive(move || backoff_max.get())
+                            on_input=Callback::new(move |value| set_backoff_max.set(value))
+                            invalid=Signal::derive(move || unparsed(&numbers.get(), 10))
+                            autocomplete="off"
+                        />
+                    </Field>
+                    <Field label="Backoff max level">
+                        <Input
+                            input_type="number"
+                            value=Signal::derive(move || backoff_level.get())
+                            on_input=Callback::new(move |value| set_backoff_level.set(value))
+                            invalid=Signal::derive(move || unparsed(&numbers.get(), 11))
+                            autocomplete="off"
+                        />
+                    </Field>
+                </div>
+                <div class="grid gap-3 sm:grid-cols-2">
+                    <Field
+                        label="Probe timeout (ms)"
+                        description="How long to wait for one model probe."
+                    >
+                        <Input
+                            input_type="number"
+                            value=Signal::derive(move || probe_timeout.get())
+                            on_input=Callback::new(move |value| set_probe_timeout.set(value))
+                            invalid=Signal::derive(move || unparsed(&numbers.get(), 13))
+                            autocomplete="off"
+                        />
+                    </Field>
+                    <Field
+                        label="Probe reuse window (ms)"
+                        description="How long a probe result is reused."
+                    >
+                        <Input
+                            input_type="number"
+                            value=Signal::derive(move || probe_ttl.get())
+                            on_input=Callback::new(move |value| set_probe_ttl.set(value))
+                            invalid=Signal::derive(move || unparsed(&numbers.get(), 14))
+                            autocomplete="off"
+                        />
+                    </Field>
+                </div>
+                <SaveError save=save />
+            </CardContent>
+            <SaveFooter
+                save=save
+                holds=Signal::derive(move || !numbers_valid.get())
+                on_save=Callback::new(move |()| save_fields())
+            />
+        </Card>
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -921,7 +1577,7 @@ mod tests {
     fn the_page_renders_four_distinct_sections() {
         // Each section carries its own card and its own id; a duplicate or a stray count
         // would make two sections indistinguishable to the QA tooling that targets them.
-        assert_eq!(SECTIONS.len(), 4);
+        assert_eq!(SECTIONS.len(), 7);
         let unique: std::collections::BTreeSet<&str> = SECTIONS.into_iter().collect();
         assert_eq!(unique.len(), SECTIONS.len());
     }
