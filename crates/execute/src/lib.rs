@@ -23,6 +23,7 @@ pub mod mlai_gateway;
 pub mod probe;
 pub mod refresh;
 pub mod stream;
+pub mod tuning;
 
 use nullrouter_providers::Format;
 
@@ -37,6 +38,7 @@ pub use stream::{
     ClientFraming, StreamSummary, collapse_stream_to_json, pipe_binary_stream, pipe_json_as_stream,
     pipe_stream,
 };
+pub use tuning::Tuning;
 
 /// Provider formats this port can actually execute.
 ///

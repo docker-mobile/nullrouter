@@ -155,6 +155,51 @@ pub(crate) struct RoutingSettings {
     /// A combo with an entry ignores [`Self::combo_strategy`] for itself alone.
     #[serde(default)]
     pub combo_strategies: std::collections::BTreeMap<String, ComboStrategyOverride>,
+    /// Timeout for one provider call when the registry declares none (0 = the boot constant).
+    #[serde(default)]
+    pub exec_connect_timeout_ms: u64,
+    /// Timeout for one token exchange (0 = the boot constant).
+    #[serde(default)]
+    pub exec_refresh_timeout_ms: u64,
+    /// Delay between same-URL retries when an entry specifies none (0 = the boot constant).
+    #[serde(default)]
+    pub exec_retry_delay_ms: u64,
+    /// Same-URL retries allowed on a 502 (0 = the boot constant).
+    #[serde(default)]
+    pub exec_retry_502_max: u32,
+    /// Delay between 502 retries (0 = the boot constant).
+    #[serde(default)]
+    pub exec_retry_502_delay_ms: u64,
+    /// Same-URL retries allowed on a 503 (0 = the boot constant).
+    #[serde(default)]
+    pub exec_retry_503_max: u32,
+    /// Delay between 503 retries (0 = the boot constant).
+    #[serde(default)]
+    pub exec_retry_503_delay_ms: u64,
+    /// Same-URL retries allowed on a 504 (0 = the boot constant).
+    #[serde(default)]
+    pub exec_retry_504_max: u32,
+    /// Delay between 504 retries (0 = the boot constant).
+    #[serde(default)]
+    pub exec_retry_504_delay_ms: u64,
+    /// Exponential backoff base for quota cooldowns (0 = the boot constant).
+    #[serde(default)]
+    pub exec_backoff_base_ms: u64,
+    /// Backoff ceiling (0 = the boot constant).
+    #[serde(default)]
+    pub exec_backoff_max_ms: u64,
+    /// Highest backoff level tracked (0 = the boot constant).
+    #[serde(default)]
+    pub exec_backoff_level: u32,
+    /// Cooldown for transient/unmatched errors (0 = the boot constant).
+    #[serde(default)]
+    pub exec_transient_timeout_ms: u64,
+    /// How long to wait for one model probe (0 = the boot constant).
+    #[serde(default)]
+    pub exec_probe_ttl_ms: u64,
+    /// How long a probe result is reused (0 = the boot constant).
+    #[serde(default)]
+    pub exec_probe_max_age_ms: u64,
 }
 
 /// One combo's strategy override, as state reports it.

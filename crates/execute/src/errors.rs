@@ -6,14 +6,8 @@
 
 use serde_json::{Value, json};
 
-/// Exponential backoff base for quota errors (upstream `BACKOFF_CONFIG.base`).
-const BACKOFF_BASE_MS: u64 = 2000;
-/// Backoff ceiling (upstream `BACKOFF_CONFIG.max`), 5 minutes.
-const BACKOFF_MAX_MS: u64 = 5 * 60 * 1000;
-/// Highest backoff level tracked (upstream `BACKOFF_CONFIG.maxLevel`).
-const BACKOFF_MAX_LEVEL: u32 = 15;
-/// Cooldown for transient/unmatched errors (upstream `TRANSIENT_COOLDOWN_MS`).
-const TRANSIENT_COOLDOWN_MS: u64 = 30 * 1000;
+use crate::tuning::Tuning;
+
 /// Hard cap on a provider-reported reset time (upstream
 /// `MAX_RATE_LIMIT_COOLDOWN_MS`), 30 minutes.
 pub const MAX_RATE_LIMIT_COOLDOWN_MS: u64 = 30 * 60 * 1000;
@@ -147,13 +141,13 @@ pub struct FallbackDecision {
 /// Overflow saturates to the ceiling, matching JS where `Math.pow` grows past
 /// the cap and `Math.min` clamps it. (`checked_shl` only guards the shift
 /// amount, so a large level would silently wrap to zero.)
-fn quota_cooldown(backoff_level: u32) -> u64 {
+fn quota_cooldown(backoff_level: u32, tuning: &Tuning) -> u64 {
     let level = backoff_level.saturating_sub(1);
     2_u64
         .checked_pow(level)
-        .and_then(|factor| factor.checked_mul(BACKOFF_BASE_MS))
-        .unwrap_or(BACKOFF_MAX_MS)
-        .min(BACKOFF_MAX_MS)
+        .and_then(|factor| factor.checked_mul(tuning.backoff_base_ms))
+        .unwrap_or(tuning.backoff_max_ms)
+        .min(tuning.backoff_max_ms)
 }
 
 /// Text rules, in priority order (upstream `ERROR_RULES` text half).
@@ -196,12 +190,17 @@ const FATAL_STATUSES: [u16; 1] = [400];
 
 /// Classify a failure into a fallback + cooldown decision
 /// (upstream `checkFallbackError`). Text rules win over status rules.
-pub fn check_fallback_error(status: u16, error_text: &str, backoff_level: u32) -> FallbackDecision {
+pub fn check_fallback_error(
+    status: u16,
+    error_text: &str,
+    backoff_level: u32,
+    tuning: &Tuning,
+) -> FallbackDecision {
     let lowered = error_text.to_lowercase();
 
     for (needle, uses_backoff, cooldown_ms) in TEXT_RULES {
         if !lowered.is_empty() && lowered.contains(needle) {
-            return decide(uses_backoff, cooldown_ms, backoff_level);
+            return decide(uses_backoff, cooldown_ms, backoff_level, tuning);
         }
     }
     // A client-caused refusal recurs on every model and account, so falling back
@@ -221,24 +220,29 @@ pub fn check_fallback_error(status: u16, error_text: &str, backoff_level: u32) -
     }
     for (rule_status, uses_backoff, cooldown_ms) in STATUS_RULES {
         if rule_status == status {
-            return decide(uses_backoff, cooldown_ms, backoff_level);
+            return decide(uses_backoff, cooldown_ms, backoff_level, tuning);
         }
     }
 
     // Any unmatched error still falls back, on a short transient cooldown.
     FallbackDecision {
         should_fallback: true,
-        cooldown_ms: TRANSIENT_COOLDOWN_MS,
+        cooldown_ms: tuning.transient_cooldown_ms,
         new_backoff_level: None,
     }
 }
 
-fn decide(uses_backoff: bool, cooldown_ms: u64, backoff_level: u32) -> FallbackDecision {
+fn decide(
+    uses_backoff: bool,
+    cooldown_ms: u64,
+    backoff_level: u32,
+    tuning: &Tuning,
+) -> FallbackDecision {
     if uses_backoff {
-        let level = (backoff_level + 1).min(BACKOFF_MAX_LEVEL);
+        let level = (backoff_level + 1).min(tuning.backoff_max_level);
         return FallbackDecision {
             should_fallback: true,
-            cooldown_ms: quota_cooldown(level),
+            cooldown_ms: quota_cooldown(level, tuning),
             new_backoff_level: Some(level),
         };
     }
@@ -279,6 +283,7 @@ mod tests {
         MAX_RATE_LIMIT_COOLDOWN_MS, build_error_body, check_fallback_error, default_error_message,
         format_provider_error, format_retry_after, parse_upstream_error, quota_cooldown,
     };
+    use crate::tuning::Tuning;
     use serde_json::json;
 
     #[test]
@@ -344,43 +349,52 @@ mod tests {
     fn text_rules_take_priority_over_status_rules() {
         // A 401 whose text mentions a rate limit must use backoff, not the
         // fixed 401 cooldown.
-        let decision = check_fallback_error(401, "Rate limit reached for model", 0);
+        let decision =
+            check_fallback_error(401, "Rate limit reached for model", 0, &Tuning::default());
         assert!(decision.should_fallback);
         assert_eq!(decision.new_backoff_level, Some(1));
         assert_eq!(decision.cooldown_ms, 2000);
 
         // Plain 401 uses the long fixed cooldown with no backoff level.
-        let plain = check_fallback_error(401, "invalid key", 0);
+        let plain = check_fallback_error(401, "invalid key", 0, &Tuning::default());
         assert_eq!(plain.new_backoff_level, None);
         assert_eq!(plain.cooldown_ms, 120_000);
     }
 
     #[test]
     fn text_matching_is_case_insensitive() {
-        let decision = check_fallback_error(500, "Service OVERLOADED", 0);
+        let decision = check_fallback_error(500, "Service OVERLOADED", 0, &Tuning::default());
         assert_eq!(decision.new_backoff_level, Some(1));
     }
 
     #[test]
     fn quota_backoff_doubles_and_saturates() {
-        assert_eq!(quota_cooldown(1), 2000);
-        assert_eq!(quota_cooldown(2), 4000);
-        assert_eq!(quota_cooldown(3), 8000);
+        let tuning = Tuning::default();
+        assert_eq!(quota_cooldown(1, &tuning), 2000);
+        assert_eq!(quota_cooldown(2, &tuning), 4000);
+        assert_eq!(quota_cooldown(3, &tuning), 8000);
         // Capped at the 5-minute ceiling, and never overflows at high levels.
-        assert_eq!(quota_cooldown(15), 300_000);
-        assert_eq!(quota_cooldown(64), 300_000);
-        assert_eq!(quota_cooldown(u32::MAX), 300_000);
+        assert_eq!(quota_cooldown(15, &tuning), 300_000);
+        assert_eq!(quota_cooldown(64, &tuning), 300_000);
+        assert_eq!(quota_cooldown(u32::MAX, &tuning), 300_000);
+
+        // An operator-tunable base reaches the math.
+        let tuned = Tuning {
+            backoff_base_ms: 4000,
+            ..Tuning::default()
+        };
+        assert_eq!(quota_cooldown(1, &tuned), 4000);
     }
 
     #[test]
     fn backoff_level_is_capped() {
-        let decision = check_fallback_error(429, "", 99);
+        let decision = check_fallback_error(429, "", 99, &Tuning::default());
         assert_eq!(decision.new_backoff_level, Some(15));
     }
 
     #[test]
     fn unmatched_errors_still_fall_back_transiently() {
-        let decision = check_fallback_error(418, "teapot", 0);
+        let decision = check_fallback_error(418, "teapot", 0, &Tuning::default());
         assert!(decision.should_fallback);
         assert_eq!(decision.cooldown_ms, 30_000);
         assert_eq!(decision.new_backoff_level, None);
@@ -388,7 +402,12 @@ mod tests {
 
     #[test]
     fn a_client_caused_refusal_returns_without_falling_back() {
-        let decision = check_fallback_error(400, "messages: at least one message is required", 0);
+        let decision = check_fallback_error(
+            400,
+            "messages: at least one message is required",
+            0,
+            &Tuning::default(),
+        );
         assert!(
             !decision.should_fallback,
             "a malformed body recurs on every model"
@@ -396,10 +415,10 @@ mod tests {
         assert_eq!(decision.cooldown_ms, 0);
         assert_eq!(decision.new_backoff_level, None);
 
-        let bare = check_fallback_error(400, "", 0);
+        let bare = check_fallback_error(400, "", 0, &Tuning::default());
         assert!(!bare.should_fallback, "a bare 400 is the same class");
 
-        let mislabeled = check_fallback_error(400, "rate limit exceeded", 0);
+        let mislabeled = check_fallback_error(400, "rate limit exceeded", 0, &Tuning::default());
         assert!(
             mislabeled.should_fallback,
             "text rules win over the fatal status"

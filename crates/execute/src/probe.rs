@@ -189,7 +189,7 @@ pub fn models_url(base_url: &str) -> String {
 #[derive(Debug, Clone, Default)]
 pub struct ProbeCache {
     entries: Arc<Mutex<BTreeMap<String, CacheEntry>>>,
-    ttl: Option<Duration>,
+    ttl: Arc<Mutex<Option<Duration>>>,
 }
 
 type CacheEntry = (Instant, Result<Vec<ProbedModel>, ProbeError>);
@@ -205,7 +205,16 @@ impl ProbeCache {
     pub fn with_ttl(ttl: Duration) -> Self {
         Self {
             entries: Arc::new(Mutex::new(BTreeMap::new())),
-            ttl: Some(ttl),
+            ttl: Arc::new(Mutex::new(Some(ttl))),
+        }
+    }
+
+    /// Reconfigure the reuse window; recorded entries survive and are judged
+    /// against the new window on the next lookup. A poisoned lock keeps the
+    /// current window: the cost is a stale reuse window, never a panic.
+    pub fn set_ttl(&self, ttl: Duration) {
+        if let Ok(mut window) = self.ttl.lock() {
+            *window = Some(ttl);
         }
     }
 
@@ -216,10 +225,15 @@ impl ProbeCache {
     /// model list for far longer than the outage lasted.
     #[must_use]
     pub fn get(&self, connection_id: &str) -> Option<Result<Vec<ProbedModel>, ProbeError>> {
-        let ttl = self.ttl.unwrap_or(DEFAULT_TTL);
+        let configured = self
+            .ttl
+            .lock()
+            .ok()
+            .and_then(|window| *window)
+            .unwrap_or(DEFAULT_TTL);
         let mut entries = self.entries.lock().ok()?;
         let fresh = match entries.get(connection_id) {
-            Some((at, result)) if at.elapsed() <= ttl => match result {
+            Some((at, result)) if at.elapsed() <= configured => match result {
                 Err(error) if error.is_transient() => None,
                 other => Some(other.clone()),
             },

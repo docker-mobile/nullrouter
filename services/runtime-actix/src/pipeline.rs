@@ -19,7 +19,7 @@ use actix_web::HttpResponse;
 use actix_web::http::StatusCode;
 use nullrouter_execute::errors::{format_provider_error, parse_upstream_error};
 use nullrouter_execute::{
-    Credentials, ExecuteRequest, Executor, ProbeCache, RefreshCache, build_error_body,
+    Credentials, ExecuteRequest, Executor, ProbeCache, RefreshCache, Tuning, build_error_body,
     check_fallback_error, collapse_stream_to_json, is_executor_supported, pipe_json_as_stream,
     pipe_stream, unsupported_executor_message,
 };
@@ -34,7 +34,34 @@ use crate::combo::{
 };
 use crate::fusion;
 use crate::responses;
-use crate::state_client::{Selection, StateClient, UsageReport};
+use crate::state_client::{RoutingContext, Selection, StateClient, UsageReport};
+
+/// The operator's execution tuning, resolved from the routing context's
+/// settings projection: 0 falls back to the boot constant, so a 0 never
+/// disables a timeout, a retry budget, or a cooldown ceiling.
+fn tuning_from(settings: &crate::state_client::RoutingSettings) -> Tuning {
+    let d = Tuning::default();
+    Tuning {
+        connect_timeout_ms: Tuning::resolve(settings.exec_connect_timeout_ms, d.connect_timeout_ms),
+        refresh_timeout_ms: Tuning::resolve(settings.exec_refresh_timeout_ms, d.refresh_timeout_ms),
+        retry_delay_ms: Tuning::resolve(settings.exec_retry_delay_ms, d.retry_delay_ms),
+        retry_502_max: Tuning::resolve_u32(settings.exec_retry_502_max, d.retry_502_max),
+        retry_502_delay_ms: Tuning::resolve(settings.exec_retry_502_delay_ms, d.retry_502_delay_ms),
+        retry_503_max: Tuning::resolve_u32(settings.exec_retry_503_max, d.retry_503_max),
+        retry_503_delay_ms: Tuning::resolve(settings.exec_retry_503_delay_ms, d.retry_503_delay_ms),
+        retry_504_max: Tuning::resolve_u32(settings.exec_retry_504_max, d.retry_504_max),
+        retry_504_delay_ms: Tuning::resolve(settings.exec_retry_504_delay_ms, d.retry_504_delay_ms),
+        backoff_base_ms: Tuning::resolve(settings.exec_backoff_base_ms, d.backoff_base_ms),
+        backoff_max_ms: Tuning::resolve(settings.exec_backoff_max_ms, d.backoff_max_ms),
+        backoff_max_level: Tuning::resolve_u32(settings.exec_backoff_level, d.backoff_max_level),
+        transient_cooldown_ms: Tuning::resolve(
+            settings.exec_transient_timeout_ms,
+            d.transient_cooldown_ms,
+        ),
+        probe_timeout_ms: Tuning::resolve(settings.exec_probe_ttl_ms, d.probe_timeout_ms),
+        probe_ttl_ms: Tuning::resolve(settings.exec_probe_max_age_ms, d.probe_ttl_ms),
+    }
+}
 
 /// Typed 403 code for a scoped key aiming at a model outside its allow-list.
 const KEY_NOT_AUTHORIZED_FOR_MODEL: &str = "key_not_authorized_for_model";
@@ -388,12 +415,24 @@ impl Runtime {
     /// A state outage reads as disabled, which is the safe default: dispatching the
     /// client's own body is always correct, and imaging it on a guess is not.
     async fn pxpipe_settings(&self) -> PxpipeSettings {
-        let context = self.state.routing_context().await;
+        let context = self.tuned_context().await;
         PxpipeSettings {
             enabled: context.settings.pxpipe_enabled,
             min_chars: context.settings.pxpipe_min_chars,
             timeout_ms: context.settings.pxpipe_timeout_ms,
         }
+    }
+
+    /// The routing context with the operator's execution tuning applied to the
+    /// executor. One call per read keeps a settings change live within the
+    /// context TTL instead of at next restart.
+    async fn tuned_context(&self) -> std::sync::Arc<RoutingContext> {
+        let context = self.state.routing_context().await;
+        let tuning = tuning_from(&context.settings);
+        self.executor.set_tuning(tuning);
+        self.probes
+            .set_ttl(std::time::Duration::from_millis(tuning.probe_ttl_ms));
+        context
     }
 
     /// Run the body through PXPIPE, or `None` to dispatch it unchanged.
@@ -483,7 +522,8 @@ impl Runtime {
         status: u16,
         message: &str,
     ) {
-        let decision = check_fallback_error(status, message, 0);
+        let tuning = self.executor.tuning();
+        let decision = check_fallback_error(status, message, 0, &tuning);
         if !decision.should_fallback {
             return;
         }
@@ -624,7 +664,7 @@ impl Runtime {
         };
         let parsed = model::parse_model(requested);
         if parsed.is_alias {
-            let context = self.state.routing_context().await;
+            let context = self.tuned_context().await;
             if let Some(combo) = context
                 .combos
                 .iter()
@@ -1191,7 +1231,7 @@ impl Runtime {
                     .probe_models(
                         &target.provider,
                         &target.credentials,
-                        nullrouter_execute::probe::DEFAULT_TIMEOUT,
+                        std::time::Duration::from_millis(self.executor.tuning().probe_timeout_ms),
                     )
                     .await;
                 self.probes.put(&target.connection_id, &fresh);
@@ -1436,7 +1476,7 @@ impl Runtime {
             };
         }
 
-        let context = self.state.routing_context().await;
+        let context = self.tuned_context().await;
         if let Some(combo) = context
             .combos
             .iter()
@@ -1595,7 +1635,7 @@ impl Runtime {
         {
             return None;
         }
-        let context = self.state.routing_context().await;
+        let context = self.tuned_context().await;
         context
             .connections
             .iter()
@@ -1764,7 +1804,8 @@ impl Runtime {
                 // Transport failures are retryable against another account.
                 let status = error.client_status();
                 let message = error.to_string();
-                let decision = check_fallback_error(status, &message, 0);
+                let tuning = self.executor.tuning();
+                let decision = check_fallback_error(status, &message, 0, &tuning);
                 return Attempt::Retryable {
                     status,
                     message,
@@ -1778,7 +1819,8 @@ impl Runtime {
             let status = outcome.status().as_u16();
             let body = outcome.response.text().await.unwrap_or_default();
             let parsed = parse_upstream_error(status, &body);
-            let decision = check_fallback_error(status, &parsed.message, 0);
+            let tuning = self.executor.tuning();
+            let decision = check_fallback_error(status, &parsed.message, 0, &tuning);
 
             self.record(
                 context,

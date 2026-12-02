@@ -13,19 +13,8 @@ use crate::bespoke;
 use crate::credentials::{Credentials, build_headers, build_url, fallback_count};
 use crate::refresh;
 
-/// Connect timeout when a provider declares none
-/// (upstream `FETCH_CONNECT_TIMEOUT_MS`).
-const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 60 * 1000;
-/// A token exchange is a short request; it must not inherit a provider's long
-/// completion timeout, because a stalled refresh stalls the request behind it.
-const REFRESH_TIMEOUT_MS: u64 = 30 * 1000;
-/// Retry delay when an entry specifies none (upstream `RETRY_CONFIG.delayMs`).
-const DEFAULT_RETRY_DELAY_MS: u64 = 2000;
-
-/// Default per-status retry policy (upstream `DEFAULT_RETRY_CONFIG`).
-/// `(status, attempts, delay_ms)`
-const DEFAULT_RETRY_CONFIG: [(u16, u32, u64); 4] =
-    [(429, 0, 0), (502, 3, 3000), (503, 3, 2000), (504, 2, 3000)];
+// Boot execution constants live in crate::tuning::Tuning::default; the
+// operator-tunable paths read them from the executor's tuning slot instead.
 
 /// A failure before any usable upstream response.
 #[derive(Debug, thiserror::Error)]
@@ -209,6 +198,8 @@ pub struct Executor {
     /// Keyed by `(proxy_url, no_proxy)` because both change which hosts the client bypasses, and a
     /// client built for one must not serve a connection configured with the other.
     proxied: std::sync::Arc<std::sync::RwLock<HashMap<(String, String), Client>>>,
+    /// Operator-tunable scalars, applied per dispatch; defaults reproduce the boot constants.
+    tuning: std::sync::Arc<std::sync::RwLock<crate::tuning::Tuning>>,
 }
 
 impl Default for Executor {
@@ -229,7 +220,25 @@ impl Executor {
                 // client still works for plaintext and surfaces errors per call.
                 .unwrap_or_default(),
             proxied: std::sync::Arc::default(),
+            tuning: std::sync::Arc::new(std::sync::RwLock::new(crate::tuning::Tuning::default())),
         }
+    }
+
+    /// Apply the operator-tunable scalars from the persisted settings.
+    ///
+    /// Clones share the slot, so one `set_tuning` reconfigures every worker that
+    /// holds this `Executor`.
+    pub fn set_tuning(&self, tuning: crate::tuning::Tuning) {
+        if let Ok(mut slot) = self.tuning.write() {
+            *slot = tuning;
+        }
+    }
+
+    /// The current tuning; a poisoned lock falls back to the boot constants,
+    /// because the cost is a wrong timeout, never a panic.
+    #[must_use]
+    pub fn tuning(&self) -> crate::tuning::Tuning {
+        self.tuning.read().map(|slot| *slot).unwrap_or_default()
     }
 
     /// Ask a provider which models it serves.
@@ -311,7 +320,7 @@ impl Executor {
         let timeout = Duration::from_millis(
             registry::transport(provider)
                 .and_then(|transport| transport.timeout_ms)
-                .unwrap_or(DEFAULT_CONNECT_TIMEOUT_MS),
+                .unwrap_or(self.tuning().connect_timeout_ms),
         );
         let client = self.client_for(request.credentials);
         let model = request
@@ -421,7 +430,7 @@ impl Executor {
         let mut builder = self
             .client_for(credentials)
             .post(url)
-            .timeout(Duration::from_millis(REFRESH_TIMEOUT_MS))
+            .timeout(Duration::from_millis(self.tuning().refresh_timeout_ms))
             .header(reqwest::header::CONTENT_TYPE, grant.content_type);
         for (key, value) in refresh::grant_headers(provider, credentials) {
             builder = builder.header(key, value);
@@ -460,7 +469,7 @@ impl Executor {
         let timeout = Duration::from_millis(
             registry::transport(provider)
                 .and_then(|transport| transport.timeout_ms)
-                .unwrap_or(DEFAULT_CONNECT_TIMEOUT_MS),
+                .unwrap_or(self.tuning().connect_timeout_ms),
         );
         let client = self.client_for(request.credentials);
 
@@ -522,7 +531,7 @@ impl Executor {
             Duration::from_millis(
                 transport
                     .and_then(|transport| transport.timeout_ms)
-                    .unwrap_or(DEFAULT_CONNECT_TIMEOUT_MS),
+                    .unwrap_or(self.tuning().connect_timeout_ms),
             )
         });
         let client = self.client_for(request.credentials);
@@ -572,7 +581,7 @@ impl Executor {
 
                     // Retry this same URL when the policy allows it.
                     if let Some(delay) =
-                        Self::retry_delay(provider, status, url_index, &mut attempts_by_url)
+                        self.retry_delay(provider, status, url_index, &mut attempts_by_url)
                     {
                         tokio::time::sleep(Duration::from_millis(delay)).await;
                         continue;
@@ -614,7 +623,7 @@ impl Executor {
 
                     // Network failures map onto the 502 retry policy.
                     if let Some(delay) =
-                        Self::retry_delay(provider, 502, url_index, &mut attempts_by_url)
+                        self.retry_delay(provider, 502, url_index, &mut attempts_by_url)
                     {
                         last_error = Some(failure);
                         tokio::time::sleep(Duration::from_millis(delay)).await;
@@ -638,12 +647,13 @@ impl Executor {
 
     /// Delay before retrying the same URL, or `None` when retries are exhausted.
     fn retry_delay(
+        &self,
         provider: &str,
         status: u16,
         url_index: usize,
         attempts_by_url: &mut BTreeMap<usize, u32>,
     ) -> Option<u64> {
-        let (attempts, delay_ms) = resolve_retry_entry(provider, status)?;
+        let (attempts, delay_ms) = resolve_retry_entry(provider, status, &self.tuning())?;
         if attempts == 0 {
             return None;
         }
@@ -665,19 +675,20 @@ impl Executor {
 
 /// Resolve `(attempts, delay_ms)` for a status, provider policy first
 /// (upstream `resolveRetryEntry` over merged config).
-fn resolve_retry_entry(provider: &str, status: u16) -> Option<(u32, u64)> {
+fn resolve_retry_entry(
+    provider: &str,
+    status: u16,
+    tuning: &crate::tuning::Tuning,
+) -> Option<(u32, u64)> {
     if let Some(entry) =
         registry::transport(provider).and_then(|transport| transport.retry.get(&status.to_string()))
     {
         return Some((
             entry.attempts(),
-            entry.delay_ms().unwrap_or(DEFAULT_RETRY_DELAY_MS),
+            entry.delay_ms().unwrap_or(tuning.retry_delay_ms),
         ));
     }
-    DEFAULT_RETRY_CONFIG
-        .iter()
-        .find(|(rule_status, _, _)| *rule_status == status)
-        .map(|(_, attempts, delay_ms)| (*attempts, *delay_ms))
+    tuning.retry_delay_for(status)
 }
 
 #[cfg(test)]
@@ -786,14 +797,29 @@ mod tests {
 
     #[test]
     fn default_retry_policy_matches_upstream() {
+        let tuning = crate::tuning::Tuning::default();
         // 429 is not retried in place by default; it walks fallback URLs.
-        assert_eq!(resolve_retry_entry("openai", 429), Some((0, 0)));
-        assert_eq!(resolve_retry_entry("openai", 502), Some((3, 3000)));
-        assert_eq!(resolve_retry_entry("openai", 503), Some((3, 2000)));
-        assert_eq!(resolve_retry_entry("openai", 504), Some((2, 3000)));
+        assert_eq!(resolve_retry_entry("openai", 429, &tuning), Some((0, 0)));
+        assert_eq!(resolve_retry_entry("openai", 502, &tuning), Some((3, 3000)));
+        assert_eq!(resolve_retry_entry("openai", 503, &tuning), Some((3, 2000)));
+        assert_eq!(resolve_retry_entry("openai", 504, &tuning), Some((2, 3000)));
         // Statuses with no rule are not retried.
-        assert_eq!(resolve_retry_entry("openai", 400), None);
-        assert_eq!(resolve_retry_entry("openai", 200), None);
+        assert_eq!(resolve_retry_entry("openai", 400, &tuning), None);
+        assert_eq!(resolve_retry_entry("openai", 200, &tuning), None);
+    }
+
+    #[test]
+    fn operator_tuning_reaches_the_retry_decision() {
+        let tuning = crate::tuning::Tuning {
+            retry_502_max: 9,
+            retry_502_delay_ms: 40_000,
+            ..crate::tuning::Tuning::default()
+        };
+        assert_eq!(
+            resolve_retry_entry("openai", 502, &tuning),
+            Some((9, 40_000)),
+            "an operator override must reach the retry decision"
+        );
     }
 
     #[test]
@@ -811,7 +837,7 @@ mod tests {
             .map(|entry| entry.id.clone());
 
         if let Some(provider) = overriding {
-            let resolved = resolve_retry_entry(&provider, 429);
+            let resolved = resolve_retry_entry(&provider, 429, &crate::tuning::Tuning::default());
             assert!(resolved.is_some(), "{provider} declares a 429 retry policy");
         }
     }
