@@ -22,6 +22,10 @@ pub struct ModelRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     pub owned_by: String,
+    /// Owner-added row (state's custom models), so the dashboard can badge it.
+    /// Absent from the wire on every row the registry built.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub custom: bool,
 }
 
 impl ModelRow {
@@ -31,6 +35,7 @@ impl ModelRow {
             object: "model".to_owned(),
             kind: None,
             owned_by,
+            custom: false,
         }
     }
 }
@@ -52,6 +57,17 @@ pub struct ComboView {
     pub kind: Option<String>,
 }
 
+/// A model an operator added by hand to a provider's catalog.
+#[derive(Debug, Clone, Default)]
+pub struct CustomModelView {
+    pub provider_alias: String,
+    pub id: String,
+    pub name: Option<String>,
+    /// The operator's declared kind (`type` on the wire), carried for parity with
+    /// state's rows; the list builder infers the kind from the id.
+    pub model_type: Option<String>,
+}
+
 /// Everything the models list needs from persistent state.
 #[derive(Debug, Clone, Default)]
 pub struct ModelsListInput {
@@ -61,6 +77,8 @@ pub struct ModelsListInput {
     pub model_aliases: BTreeMap<String, String>,
     /// models key -> disabled model ids
     pub disabled_models: BTreeMap<String, Vec<String>>,
+    /// Models an operator added by hand to a provider's catalog.
+    pub custom_models: Vec<CustomModelView>,
 }
 
 /// Map a registry model kind onto a service kind (upstream `modelKind`);
@@ -163,6 +181,13 @@ fn push_static_catalog(rows: &mut Vec<ModelRow>, input: &ModelsListInput, kind_f
             rows.push(ModelRow::new(format!("{key}/{}", model.id), key.to_owned()));
         }
     }
+    // Owner-added models join their provider's static catalog even when the
+    // provider advertises nothing: the custom pass runs for every registry
+    // entry, and its kind check decides visibility.
+    for entry in registry::entries() {
+        let key = entry.models_key();
+        push_custom_rows(rows, input, kind_filter, key, key, &entry.id);
+    }
 }
 
 /// Active connections: expose only their providers' models.
@@ -232,6 +257,59 @@ fn push_connected_catalog(rows: &mut Vec<ModelRow>, input: &ModelsListInput, kin
                 output_alias.to_owned(),
             ));
         }
+
+        // Owner-added models ride after the advertised rows: an owner-added id
+        // passes an explicit enabledModels allow-list (the allow-list scopes the
+        // provider's advertised catalog, while a custom model is a deliberate
+        // declaration), and an alias matching no provider contributes nothing.
+        push_custom_rows(
+            rows,
+            input,
+            kind_filter,
+            static_alias,
+            output_alias,
+            &connection.provider,
+        );
+    }
+}
+
+/// Owner-added custom models for one provider, badged and merged after its
+/// advertised rows. A custom row matches when its alias is one the provider
+/// answers to — the connection's id, its models key, or the configured output
+/// prefix — and an alias matching none of them contributes nothing.
+fn push_custom_rows(
+    rows: &mut Vec<ModelRow>,
+    input: &ModelsListInput,
+    kind_filter: &[&str],
+    static_alias: &str,
+    output_alias: &str,
+    provider_id: &str,
+) {
+    for custom in &input.custom_models {
+        if ![output_alias, static_alias, provider_id].contains(&custom.provider_alias.as_str()) {
+            continue;
+        }
+        let stripped = strip_known_prefix(&custom.id, output_alias, static_alias, provider_id);
+        if stripped.trim().is_empty() {
+            continue;
+        }
+        let kind = registry::find_model(static_alias, stripped)
+            .map_or_else(|| infer_kind_from_id(stripped), service_kind);
+        // imageToText models stay visible in the LLM list (vision chat models).
+        let allow_as_llm = kind == "imageToText" && kind_filter.contains(&LLM_KIND);
+        if !kind_filter.contains(&kind) && !allow_as_llm {
+            continue;
+        }
+        if is_disabled(input, output_alias, stripped) || is_disabled(input, static_alias, stripped)
+        {
+            continue;
+        }
+        let mut row = ModelRow::new(
+            format!("{output_alias}/{stripped}"),
+            output_alias.to_owned(),
+        );
+        row.custom = true;
+        rows.push(row);
     }
 }
 
@@ -290,7 +368,8 @@ fn dedupe_by_id(rows: Vec<ModelRow>) -> Vec<ModelRow> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ComboView, ConnectionView, LLM_KIND, ModelsListInput, build_models_list, infer_kind_from_id,
+        ComboView, ConnectionView, CustomModelView, LLM_KIND, ModelsListInput, build_models_list,
+        infer_kind_from_id,
     };
 
     #[test]
@@ -430,5 +509,86 @@ mod tests {
         assert_eq!(infer_kind_from_id("some-tts-model"), "tts");
         assert_eq!(infer_kind_from_id("flux-pro"), "image");
         assert_eq!(infer_kind_from_id("my-chat-model"), LLM_KIND);
+    }
+
+    #[test]
+    fn custom_models_merge_into_their_provider_and_pass_allow_lists() {
+        let input = ModelsListInput {
+            connections: vec![ConnectionView {
+                provider: "openai".to_owned(),
+                enabled_models: vec!["gpt-5".to_owned()],
+                ..ConnectionView::default()
+            }],
+            custom_models: vec![
+                CustomModelView {
+                    provider_alias: "openai".to_owned(),
+                    id: "my-finetune".to_owned(),
+                    ..CustomModelView::default()
+                },
+                CustomModelView {
+                    provider_alias: "no-such-provider".to_owned(),
+                    id: "ghost".to_owned(),
+                    ..CustomModelView::default()
+                },
+            ],
+            ..ModelsListInput::default()
+        };
+        let rows = build_models_list(&input, &[LLM_KIND]);
+        // A custom id for a connected provider appears even though the connection
+        // carries an explicit enabledModels allow-list: owner-added overrides it.
+        let custom = rows.iter().find(|row| row.id == "openai/my-finetune");
+        assert!(
+            custom.is_some_and(|row| row.custom),
+            "custom row for the connected provider is missing: {rows:?}"
+        );
+        // The allow-listed registry row stays, unbadged.
+        let listed = rows.iter().find(|row| row.id == "openai/gpt-5");
+        assert!(
+            listed.is_some_and(|row| !row.custom),
+            "allow-listed registry row is missing: {rows:?}"
+        );
+        // The badge is wire-visible: a custom row carries `custom: true`, a
+        // registry row omits the flag entirely.
+        let custom_wire = serde_json::to_value(custom.expect("checked above")).expect("serializes");
+        assert_eq!(
+            custom_wire.get("custom"),
+            Some(&serde_json::Value::Bool(true))
+        );
+        let listed_wire = serde_json::to_value(listed.expect("checked above")).expect("serializes");
+        assert_eq!(listed_wire.get("custom"), None);
+        // An alias matching no provider contributes nothing.
+        assert!(
+            rows.iter().all(|row| !row.id.contains("ghost")),
+            "unknown alias leaked a row: {rows:?}"
+        );
+    }
+
+    #[test]
+    fn custom_models_join_the_static_catalog_when_nothing_is_connected() {
+        let input = ModelsListInput {
+            custom_models: vec![
+                CustomModelView {
+                    provider_alias: "openai".to_owned(),
+                    id: "my-finetune".to_owned(),
+                    ..CustomModelView::default()
+                },
+                CustomModelView {
+                    provider_alias: "ghost-provider".to_owned(),
+                    id: "ghost".to_owned(),
+                    ..CustomModelView::default()
+                },
+            ],
+            ..ModelsListInput::default()
+        };
+        let rows = build_models_list(&input, &[LLM_KIND]);
+        assert!(
+            rows.iter()
+                .any(|row| row.id == "openai/my-finetune" && row.custom),
+            "custom row for a static provider is missing: {rows:?}"
+        );
+        assert!(
+            rows.iter().all(|row| !row.id.contains("ghost")),
+            "unknown alias leaked a row: {rows:?}"
+        );
     }
 }

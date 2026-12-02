@@ -1113,6 +1113,19 @@ impl Runtime {
             // is in this set, so a model an operator disabled never reaches `/v1/models`
             // or its `/api/v1` mirror.
             disabled_models: context.disabled_models.clone(),
+            // Owner-added custom models ride with the input too: the builder merges
+            // them into their provider's catalog and badges the rows, so a model the
+            // operator declared reaches the client catalogs without a second read.
+            custom_models: context
+                .custom_models
+                .iter()
+                .map(|model| nullrouter_providers::CustomModelView {
+                    provider_alias: model.provider_alias.clone(),
+                    id: model.id.clone(),
+                    name: model.name.clone(),
+                    model_type: model.model_type.clone(),
+                })
+                .collect(),
             ..nullrouter_providers::ModelsListInput::default()
         };
         let rows = nullrouter_providers::build_models_list(&input, kinds);

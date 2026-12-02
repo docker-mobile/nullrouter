@@ -835,6 +835,22 @@ async fn routing_context(store: web::Data<StateStore>) -> HttpResponse {
             // model out of the client catalogs. The dashboard's own management surface
             // reads `/api/models/disabled` directly and is unaffected by this projection.
             "disabledModels": snapshot.disabled_models.clone(),
+            // Models an operator added by hand to a provider's catalog, projected for
+            // the runtime's client catalogs the same way: the runtime merges them into
+            // `/v1/models` on the request path, while the dashboard's management
+            // surface reads `/api/models/custom` directly.
+            "customModels": snapshot
+                .custom_models
+                .iter()
+                .map(|model| {
+                    json!({
+                        "providerAlias": model.provider_alias,
+                        "id": model.id,
+                        "name": model.name,
+                        "type": model.model_type,
+                    })
+                })
+                .collect::<Vec<_>>(),
         })
     }) else {
         return internal_error();

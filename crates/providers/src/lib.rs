@@ -29,7 +29,8 @@ pub use model::{
     split_thinking_suffix, strip_free_suffix, upstream_model_id,
 };
 pub use models_list::{
-    ComboView, ConnectionView, LLM_KIND, ModelRow, ModelsListInput, build_models_list,
+    ComboView, ConnectionView, CustomModelView, LLM_KIND, ModelRow, ModelsListInput,
+    build_models_list,
 };
 pub use registry::{
     Auth, AuthSpec, Display, Model, OAuth, Quirks, RegistryEntry, RetryEntry, Transport, entries,

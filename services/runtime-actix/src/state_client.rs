@@ -81,6 +81,12 @@ pub(crate) struct RoutingContext {
     /// keeps `/v1/models` complete for a state service that predates it.
     #[serde(default)]
     pub disabled_models: BTreeMap<String, Vec<String>>,
+    /// Models an operator added by hand to a provider's catalog.
+    ///
+    /// Older state services do not send this field; the empty vec adds nothing to
+    /// the client catalogs.
+    #[serde(default)]
+    pub custom_models: Vec<CustomModelEntry>,
 }
 
 /// A combo: one name fronting several models.
@@ -103,6 +109,20 @@ pub(crate) struct ConnectionSummary {
     pub prefix: Option<String>,
     #[serde(default)]
     pub enabled_models: Vec<String>,
+}
+
+/// One operator-declared model row, projected from state's custom models.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CustomModelEntry {
+    pub provider_alias: String,
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The operator's declared kind for the model (`type` on the wire, matching
+    /// the `/api/models/custom` surface).
+    #[serde(default, rename = "type")]
+    pub model_type: Option<String>,
 }
 
 /// Routing-relevant settings.
