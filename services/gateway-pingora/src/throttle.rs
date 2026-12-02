@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 /// How many distinct addresses are tracked at once.
@@ -74,17 +74,28 @@ impl ThrottleConfig {
 }
 
 /// Tracks recent request rates per address.
+///
+/// `None` inside the flag disables throttling entirely: the hot path skips the
+/// lock entirely when unused. `reconfigure` swaps the flag — entries survive a
+/// reconfigure, since the buckets are rates the limiter is already tracking.
 #[derive(Debug)]
 pub struct Throttle {
-    config: ThrottleConfig,
+    config: RwLock<Option<ThrottleConfig>>,
     buckets: Mutex<HashMap<IpAddr, Bucket>>,
 }
 
 impl Throttle {
-    pub fn new(config: ThrottleConfig) -> Self {
+    pub fn new(config: Option<ThrottleConfig>) -> Self {
         Self {
-            config,
+            config: RwLock::new(config),
             buckets: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Swap the enforcement flag, keeping the tracked addresses.
+    pub fn reconfigure(&self, config: Option<ThrottleConfig>) {
+        if let Ok(mut guard) = self.config.write() {
+            *guard = config;
         }
     }
 
@@ -102,6 +113,10 @@ impl Throttle {
     /// `now` is a parameter so the behaviour over time is testable without sleeping; the caller
     /// passes `Instant::now()`.
     pub fn check(&self, peer: IpAddr, now: Instant) -> Verdict {
+        let Some(config) = self.config.read().ok().and_then(|guard| *guard) else {
+            // Disabled: no limit was configured, so the request is free.
+            return Verdict::Allow;
+        };
         let Ok(mut buckets) = self.buckets.lock() else {
             // A poisoned lock means another thread panicked holding it. Allowing the request is the
             // right failure direction: a throttle that starts refusing everything because of an
@@ -114,7 +129,7 @@ impl Throttle {
         }
 
         let bucket = buckets.entry(peer).or_insert(Bucket {
-            tokens: self.config.burst,
+            tokens: config.burst,
             last_seen: now,
         });
 
@@ -122,8 +137,8 @@ impl Throttle {
             .saturating_duration_since(bucket.last_seen)
             .as_secs_f64();
         bucket.tokens = elapsed
-            .mul_add(self.config.per_second, bucket.tokens)
-            .min(self.config.burst);
+            .mul_add(config.per_second, bucket.tokens)
+            .min(config.burst);
         bucket.last_seen = now;
 
         if bucket.tokens >= 1.0 {
@@ -134,7 +149,7 @@ impl Throttle {
         // Rounded up to whole seconds: `Retry-After` is expressed in seconds, and rounding down
         // would invite a retry that is still too early.
         let deficit = 1.0 - bucket.tokens;
-        let wait = (deficit / self.config.per_second).ceil().max(1.0);
+        let wait = (deficit / config.per_second).ceil().max(1.0);
         let wait_secs = wait as u64;
         Verdict::Throttle {
             retry_after: Duration::from_secs(wait_secs),
@@ -163,7 +178,7 @@ mod tests {
     }
 
     fn throttle(per_second: f64, burst: f64) -> Throttle {
-        Throttle::new(ThrottleConfig { per_second, burst })
+        Throttle::new(Some(ThrottleConfig { per_second, burst }))
     }
 
     #[test]
@@ -251,6 +266,48 @@ mod tests {
             }
             Verdict::Allow => panic!("expected a throttle"),
         }
+    }
+
+    #[test]
+    fn a_reconfigure_applies_without_dropping_the_buckets() {
+        let limiter = throttle(1.0, 1.0);
+        let now = Instant::now();
+        assert_eq!(limiter.check(peer(7), now), Verdict::Allow);
+        assert!(matches!(
+            limiter.check(peer(7), now),
+            Verdict::Throttle { .. }
+        ));
+
+        // A raised limit refills instantly: the bucket is refilled on read at
+        // the new rate, so the same caller is no longer over.
+        limiter.reconfigure(Some(ThrottleConfig {
+            per_second: 1_000.0,
+            burst: 1_000.0,
+        }));
+        let two_ms_later = now + Duration::from_millis(2);
+        assert_eq!(
+            limiter.check(peer(7), two_ms_later),
+            Verdict::Allow,
+            "the reconfigure did not reach the enforcement flag"
+        );
+    }
+
+    #[test]
+    fn a_reconfigure_to_none_disables_throttling() {
+        let limiter = throttle(1.0, 1.0);
+        let now = Instant::now();
+        assert_eq!(limiter.check(peer(8), now), Verdict::Allow);
+        assert!(matches!(
+            limiter.check(peer(8), now),
+            Verdict::Throttle { .. }
+        ));
+
+        limiter.reconfigure(None);
+        assert_eq!(
+            limiter.check(peer(8), now),
+            Verdict::Allow,
+            "throttling continued after the flag was cleared"
+        );
     }
 
     #[test]

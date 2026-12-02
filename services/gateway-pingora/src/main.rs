@@ -1,7 +1,9 @@
 use std::net::SocketAddr;
 
 use clap::Parser;
-use nullrouter_gateway::{GatewayConfig, GatewayConfigError, GatewayProxy, GatewayUpstreamAddrs};
+use nullrouter_gateway::{
+    GatewayConfig, GatewayConfigError, GatewayProxy, GatewayUpstreamAddrs, ProxyClientError,
+};
 use pingora_core::Result as PingoraResult;
 use pingora_core::server::Server;
 use pingora_error::{Error, ErrorType};
@@ -163,10 +165,10 @@ fn run(config: GatewayConfig) -> PingoraResult<()> {
     }
     server.bootstrap();
 
-    let proxy = GatewayProxy::new(config).map_err(|error| {
+    let proxy = GatewayProxy::new(config).map_err(|error: ProxyClientError| {
         Error::because(
             ErrorType::InternalError,
-            "invalid Auth client configuration",
+            "invalid proxy client configuration",
             error,
         )
     })?;

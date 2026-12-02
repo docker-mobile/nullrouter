@@ -5,6 +5,7 @@ mod config;
 mod policy;
 mod proxy;
 mod routing;
+mod settings;
 pub mod throttle;
 
 pub use auth::{AuthClient, AuthClientError};
@@ -15,3 +16,4 @@ pub use policy::{
 };
 pub use proxy::{GatewayContext, GatewayProxy};
 pub use routing::split_alias_path;
+pub use settings::ProxyClientError;

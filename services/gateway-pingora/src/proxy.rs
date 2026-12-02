@@ -9,12 +9,13 @@ use pingora_http::{RequestHeader, ResponseHeader};
 use pingora_proxy::{ProxyHttp, Session};
 use std::net::IpAddr;
 
-use crate::auth::{AuthClient, AuthClientError};
+use crate::auth::AuthClient;
 use crate::policy::{
     AccessDecision, AccessRequirement, AuthorizationState, authorization_request,
     stamp_trusted_identity_headers,
 };
 use crate::routing::split_alias_path;
+use crate::settings::{ProxyClientError, SettingsClient};
 use crate::{GatewayConfig, RouteKind};
 
 #[derive(Debug, Default)]
@@ -30,20 +31,24 @@ pub struct GatewayContext {
 pub struct GatewayProxy {
     config: GatewayConfig,
     auth_client: AuthClient,
-    /// `None` unless a rate limit was configured. Absent means no throttling at all rather than an
-    /// effectively-infinite limit, so the hot path skips the lock entirely when unused.
+    settings: SettingsClient,
+    /// The rate limit the boot environment configured, captured once.
     ///
-    /// `Arc`, because this proxy is cloned per worker and the buckets must be shared: a per-clone
-    /// map would multiply the effective allowance by the worker count.
-    throttle: Option<std::sync::Arc<crate::throttle::Throttle>>,
+    /// The persisted setting wins over it; this is the fallback a 0-valued
+    /// setting reads as, and it seeds the flag until the first governed request.
+    env_throttle: Option<crate::throttle::ThrottleConfig>,
+    /// Shared bucket state: this proxy is cloned per worker and the buckets
+    /// must be shared, since a per-clone map would multiply the effective
+    /// allowance by the worker count.
+    throttle: std::sync::Arc<crate::throttle::Throttle>,
 }
 
 impl GatewayProxy {
-    pub fn new(config: GatewayConfig) -> Result<Self, AuthClientError> {
+    pub fn new(config: GatewayConfig) -> Result<Self, ProxyClientError> {
         let auth_client = AuthClient::new(config.auth_upstream().addr())?;
-        let throttle = crate::throttle::ThrottleConfig::from_env()
-            .map(|limit| std::sync::Arc::new(crate::throttle::Throttle::new(limit)));
-        if let Some(limit) = crate::throttle::ThrottleConfig::from_env() {
+        let settings = SettingsClient::new(config.state_upstream().addr())?;
+        let env_throttle = crate::throttle::ThrottleConfig::from_env();
+        if let Some(limit) = env_throttle {
             tracing::info!(
                 per_second = limit.per_second,
                 burst = limit.burst,
@@ -53,7 +58,9 @@ impl GatewayProxy {
         Ok(Self {
             config,
             auth_client,
-            throttle,
+            settings,
+            env_throttle,
+            throttle: std::sync::Arc::new(crate::throttle::Throttle::new(env_throttle)),
         })
     }
 
@@ -167,21 +174,27 @@ impl ProxyHttp for GatewayProxy {
 
         // Checked before authorization so a flood does not cost an auth service round-trip per
         // request -- which would make the gateway the amplifier for an attack on its own dependency.
-        if let (Some(throttle), Some(peer)) = (self.throttle.as_ref(), peer_ip)
+        if let Some(peer) = peer_ip
             && crate::throttle::Throttle::governs(path)
-            && let crate::throttle::Verdict::Throttle { retry_after } =
-                throttle.check(peer, std::time::Instant::now())
         {
-            tracing::warn!(
-                audit = true,
-                event = "gateway.rate_limited",
-                %peer,
-                path = %path,
-                retry_after_seconds = retry_after.as_secs(),
-                "control-plane request refused: rate limit exceeded"
-            );
-            write_throttled_response(session, retry_after).await?;
-            return Ok(true);
+            // Cached 250ms; a fresh read also swaps the throttle's enforcement flag.
+            let settings = self.settings.settings().await;
+            self.throttle
+                .reconfigure(settings.throttle(self.env_throttle));
+            if let crate::throttle::Verdict::Throttle { retry_after } =
+                self.throttle.check(peer, std::time::Instant::now())
+            {
+                tracing::warn!(
+                    audit = true,
+                    event = "gateway.rate_limited",
+                    %peer,
+                    path = %path,
+                    retry_after_seconds = retry_after.as_secs(),
+                    "control-plane request refused: rate limit exceeded"
+                );
+                write_throttled_response(session, retry_after).await?;
+                return Ok(true);
+            }
         }
 
         let state = match requirement {
