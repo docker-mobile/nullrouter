@@ -91,17 +91,19 @@ async fn pricing_routes_return_upstream_compatible_default_json() -> TestResult 
     let (delete_status, delete_body, delete_content_type) =
         request_json(Method::DELETE, "/api/pricing", "").await?;
 
-    // Then: GET/DELETE return merged defaults, while PATCH returns user pricing.
+    // Then: GET/DELETE return merged defaults from the generated billing table,
+    // while PATCH returns user pricing.
     assert_eq!(get_status, StatusCode::OK);
     assert!(get_content_type.starts_with("application/json"));
+    let openai = field(&get_body, "openai")?;
     assert_eq!(
-        field(field(&get_body, "gh")?, "gpt-5.3-codex")?,
+        field(openai, "gpt-5")?,
         &serde_json::json!({
-            "input": 1.75,
-            "output": 14.0,
-            "cached": 0.175,
-            "reasoning": 14.0,
-            "cache_creation": 1.75
+            "input": 1.25,
+            "output": 10.0,
+            "cached": 0.125,
+            "reasoning": 10.0,
+            "cache_creation": 0.0
         })
     );
     assert_eq!(patch_status, StatusCode::OK);
@@ -114,8 +116,8 @@ async fn pricing_routes_return_upstream_compatible_default_json() -> TestResult 
     assert_eq!(delete_status, StatusCode::OK);
     assert!(delete_content_type.starts_with("application/json"));
     assert_eq!(
-        field(field(&delete_body, "gh")?, "gpt-5.3-codex")?["cached"],
-        0.175
+        field(field(&delete_body, "openai")?, "gpt-5")?["cached"],
+        0.125
     );
     Ok(())
 }

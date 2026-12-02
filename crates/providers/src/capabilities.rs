@@ -828,7 +828,7 @@ mod tests {
 }
 
 /// Per-model pricing in $/1M tokens.
-/// Ports the pricing table from the competitor.
+/// Generated from <https://models.dev/api.json> by tools/modelsdev-pricing.py.
 /// Loaded lazily like the capabilities table.
 static PRICING_JSON: &str = include_str!("../data/pricing.json");
 
@@ -836,19 +836,19 @@ static PRICING_JSON: &str = include_str!("../data/pricing.json");
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[allow(
     dead_code,
-    reason = "pricing.json carries all five rates; blended_per_1m reads two"
+    reason = "blended_per_1m reads two; the dashboard pricing editor reads all five"
 )]
 pub struct ModelPricing {
     #[serde(default)]
-    input: f64,
+    pub input: f64,
     #[serde(default)]
-    output: f64,
+    pub output: f64,
     #[serde(default)]
-    cached: f64,
+    pub cached: f64,
     #[serde(default)]
-    reasoning: f64,
+    pub reasoning: f64,
     #[serde(default)]
-    cache_creation: f64,
+    pub cache_creation: f64,
 }
 
 static PRICING_TABLE: LazyLock<BTreeMap<&'static str, ModelPricing>> =
@@ -869,13 +869,17 @@ impl ModelPricing {
 
 /// Look up per-model pricing in $/1M tokens. `None` when the model is not in
 /// the table (e.g. a newly released or local model).
+///
+/// Callers pass model ids in several shapes (bare names, `provider/model`, a
+/// `:free` picker suffix), so the lookup tries the id, then its final path
+/// segment, then the id with the suffix stripped.
 #[must_use]
 pub fn model_pricing(model: &str) -> Option<ModelPricing> {
+    let bare = model.rsplit('/').next().unwrap_or(model);
     PRICING_TABLE
-        .get(model)
+        .get(bare)
         .or_else(|| {
-            model
-                .strip_suffix(":free")
+            bare.strip_suffix(":free")
                 .and_then(|base| PRICING_TABLE.get(base))
         })
         .copied()

@@ -35,6 +35,7 @@ run_check() {
 }
 
 run_check fmt 'cd /root/nullrouter && cargo fmt --all -- --check'
+run_check pricing_check 'cd /root/nullrouter && python3 tools/modelsdev-pricing.py --check'
 run_check wasm_check 'cd /root/nullrouter && cargo check -p nullrouter-dashboard-wasm --target wasm32-unknown-unknown'
 run_check native_build 'cd /root/nullrouter && cargo build --workspace --exclude nullrouter-dashboard-wasm'
 run_check native_tests 'cd /root/nullrouter && cargo test --workspace --exclude nullrouter-dashboard-wasm'

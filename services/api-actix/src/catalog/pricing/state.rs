@@ -153,19 +153,30 @@ fn merged_pricing(user_pricing: &PricingCatalog) -> PricingCatalog {
 }
 
 fn default_pricing() -> PricingCatalog {
+    // The same generated table that bills usage (tools/modelsdev-pricing.py),
+    // grouped by provider from the registry — so the dashboard pricing page
+    // shows and edits the source that actually bills.
     let mut providers = PricingCatalog::new();
-    let mut gh = PricingModels::new();
-    gh.insert(
-        "gpt-5.3-codex".to_owned(),
-        pricing_fields(&[
-            ("input", 1.75),
-            ("output", 14.0),
-            ("cached", 0.175),
-            ("reasoning", 14.0),
-            ("cache_creation", 1.75),
-        ]),
-    );
-    providers.insert("gh".to_owned(), gh);
+    for entry in nullrouter_providers::entries() {
+        let mut models = PricingModels::new();
+        for model in &entry.models {
+            if let Some(pricing) = nullrouter_providers::model_pricing(&model.id) {
+                models.insert(
+                    model.id.clone(),
+                    pricing_fields(&[
+                        ("input", pricing.input),
+                        ("output", pricing.output),
+                        ("cached", pricing.cached),
+                        ("reasoning", pricing.reasoning),
+                        ("cache_creation", pricing.cache_creation),
+                    ]),
+                );
+            }
+        }
+        if !models.is_empty() {
+            providers.insert(entry.models_key().to_owned(), models);
+        }
+    }
     providers
 }
 

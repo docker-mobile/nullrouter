@@ -66,48 +66,52 @@ async fn pricing_routes_match_the_stateful_json_contract() -> TestResult {
     assert_eq!(initial_res.status(), StatusCode::OK);
     let initial: Value = test::read_body_json(initial_res).await;
     assert_eq!(
-        field(field(&initial, "gh")?, "gpt-5.3-codex")?,
+        field(field(&initial, "openai")?, "gpt-5")?,
         &serde_json::json!({
-            "input": 1.75,
-            "output": 14.0,
-            "cached": 0.175,
-            "reasoning": 14.0,
-            "cache_creation": 1.75
+            "input": 1.25,
+            "output": 10.0,
+            "cached": 0.125,
+            "reasoning": 10.0,
+            "cache_creation": 0.0
         })
     );
+    assert!(field(&initial, "anthropic").is_err());
 
     let patch_req = test::TestRequest::patch()
         .uri("/api/pricing")
         .insert_header((header::CONTENT_TYPE, "application/json"))
         .set_payload(
-            r#"{"openai":{"gpt-5":{"input":3,"output":12}},"gh":{"custom-codex":{"input":9}}}"#,
+            r#"{"openai":{"gpt-5":{"input":3,"output":12}},"anthropic":{"custom-codex":{"input":9}}}"#,
         )
         .to_request();
     let patch_res = test::call_service(&app, patch_req).await;
     assert_eq!(patch_res.status(), StatusCode::OK);
     let patched: Value = test::read_body_json(patch_res).await;
     assert_eq!(field(field(&patched, "openai")?, "gpt-5")?["input"], 3);
-    assert_eq!(field(field(&patched, "gh")?, "custom-codex")?["input"], 9);
-    assert!(field(field(&patched, "gh")?, "gpt-5.3-codex").is_err());
+    assert_eq!(
+        field(field(&patched, "anthropic")?, "custom-codex")?["input"],
+        9
+    );
+    assert!(field(field(&patched, "openai")?, "gpt-4o").is_err());
 
     let merged_req = test::TestRequest::get().uri("/api/pricing").to_request();
     let merged_res = test::call_service(&app, merged_req).await;
     assert_eq!(merged_res.status(), StatusCode::OK);
     let merged: Value = test::read_body_json(merged_res).await;
     assert_eq!(field(field(&merged, "openai")?, "gpt-5")?["output"], 12);
-    assert_eq!(field(field(&merged, "gh")?, "custom-codex")?["input"], 9);
     assert_eq!(
-        field(field(&merged, "gh")?, "gpt-5.3-codex")?["output"],
-        14.0
+        field(field(&merged, "anthropic")?, "custom-codex")?["input"],
+        9
     );
+    assert_eq!(field(field(&merged, "openai")?, "gpt-4o")?["cached"], 1.25);
 
     let reset_model_req = test::TestRequest::delete()
-        .uri("/api/pricing?provider=gh&model=custom-codex")
+        .uri("/api/pricing?provider=anthropic&model=custom-codex")
         .to_request();
     let reset_model_res = test::call_service(&app, reset_model_req).await;
     assert_eq!(reset_model_res.status(), StatusCode::OK);
     let reset_model: Value = test::read_body_json(reset_model_res).await;
-    assert!(field(field(&reset_model, "gh")?, "custom-codex").is_err());
+    assert!(field(&reset_model, "anthropic").is_err());
     assert_eq!(field(field(&reset_model, "openai")?, "gpt-5")?["input"], 3);
 
     let reset_all_req = test::TestRequest::delete().uri("/api/pricing").to_request();
@@ -115,10 +119,10 @@ async fn pricing_routes_match_the_stateful_json_contract() -> TestResult {
     assert_eq!(reset_all_res.status(), StatusCode::OK);
     let reset_all: Value = test::read_body_json(reset_all_res).await;
     assert_eq!(
-        field(field(&reset_all, "gh")?, "gpt-5.3-codex")?["cached"],
-        0.175
+        field(field(&reset_all, "openai")?, "gpt-5")?["cached"],
+        0.125
     );
-    assert!(field(&reset_all, "openai").is_err());
+    assert!(field(&reset_all, "anthropic").is_err());
     Ok(())
 }
 
