@@ -551,17 +551,10 @@ impl Runtime {
 
     /// Clear a prior cooldown after a video call succeeds.
     pub(crate) fn clear_video_error(&self, credentials: &Credentials, target: &model::ModelTarget) {
-        let state_client = self.state.clone();
-        let connection_id = credentials.connection_id.clone();
-        let cleared_model = target.model.clone();
-        tokio::spawn(async move {
-            state_client
-                .clear_error(
-                    &connection_id,
-                    (!cleared_model.is_empty()).then_some(cleared_model.as_str()),
-                )
-                .await;
-        });
+        self.state.defer_clear_error(
+            &credentials.connection_id,
+            (!target.model.is_empty()).then_some(target.model.as_str()),
+        );
     }
 
     /// [`Self::fail`], reachable from the video module.
@@ -1903,17 +1896,10 @@ impl Runtime {
         // response, and a state round trip here sits directly on the client's latency path
         // (about 0.4 ms at concurrency 64 in the attribution report). A failed write is
         // logged by the client and the cooldown simply survives until the next success.
-        let state_client = self.state.clone();
-        let connection_id = credentials.connection_id.clone();
-        let cleared_model = target.model.clone();
-        tokio::spawn(async move {
-            state_client
-                .clear_error(
-                    &connection_id,
-                    (!cleared_model.is_empty()).then_some(cleared_model.as_str()),
-                )
-                .await;
-        });
+        self.state.defer_clear_error(
+            &credentials.connection_id,
+            (!target.model.is_empty()).then_some(target.model.as_str()),
+        );
 
         let mut state = StreamState::new(Clock::System);
         state.tool_name_map = translated.tool_name_map;

@@ -267,10 +267,50 @@ impl Clone for UsageQueue {
 
 type CachedContext = Option<(std::time::Instant, std::sync::Arc<RoutingContext>)>;
 
+/// Coalesce repeated success bookkeeping and keep slow state writes bounded.
+const MAX_PENDING_COOLDOWN_CLEARS: usize = 1024;
+
+#[derive(Debug, Default)]
+struct CooldownClearQueue {
+    pending: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(String, Option<String>)>>>,
+}
+
+impl Clone for CooldownClearQueue {
+    fn clone(&self) -> Self {
+        Self {
+            pending: std::sync::Arc::clone(&self.pending),
+        }
+    }
+}
+
+impl CooldownClearQueue {
+    fn try_insert(&self, key: (String, Option<String>)) -> bool {
+        let Ok(mut pending) = self.pending.lock() else {
+            return false;
+        };
+        if pending.contains(&key) || pending.len() >= MAX_PENDING_COOLDOWN_CLEARS {
+            return false;
+        }
+        pending.insert(key)
+    }
+
+    fn remove(&self, key: &(String, Option<String>)) {
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.remove(key);
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.pending.lock().map_or(0, |pending| pending.len())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct StateClient {
     client: reqwest::Client,
     base: String,
+    cooldown_clears: CooldownClearQueue,
     /// Last routing context read, with the instant it was read.
     ///
     /// One non-streaming request reads the routing context three times — once to decide whether an
@@ -315,6 +355,7 @@ impl StateClient {
                 .build()
                 .unwrap_or_default(),
             base: format!("http://{addr}"),
+            cooldown_clears: CooldownClearQueue::default(),
             context: std::sync::Arc::default(),
             usage_slots: UsageQueue::new(),
         }
@@ -421,6 +462,21 @@ impl StateClient {
         if let Err(error) = self.client.post(&url).json(&payload).send().await {
             tracing::warn!(%error, connection_id, "failed to clear account error");
         }
+    }
+
+    /// Best-effort cooldown clearing after success, without adding a state round trip to the
+    /// response path. Repeated successes for one connection/model coalesce while the write is
+    /// pending; the queue is capped so a slow state service cannot create unbounded tasks.
+    pub(crate) fn defer_clear_error(&self, connection_id: &str, model: Option<&str>) {
+        let key = (connection_id.to_owned(), model.map(str::to_owned));
+        if !self.cooldown_clears.try_insert(key.clone()) {
+            return;
+        }
+        let client = self.clone();
+        tokio::spawn(async move {
+            client.clear_error(&key.0, key.1.as_deref()).await;
+            client.cooldown_clears.remove(&key);
+        });
     }
 
     /// Persist a refreshed OAuth credential.
@@ -587,6 +643,38 @@ mod usage_queue_tests {
             queue.try_acquire().is_some(),
             "a completed POST should free its slot"
         );
+    }
+}
+
+#[cfg(test)]
+mod cooldown_clear_queue_tests {
+    use super::{CooldownClearQueue, MAX_PENDING_COOLDOWN_CLEARS};
+
+    #[test]
+    fn duplicate_successes_for_one_connection_model_are_coalesced() {
+        let queue = CooldownClearQueue::default();
+        let key = ("connection-a".to_owned(), Some("model-a".to_owned()));
+        assert!(queue.try_insert(key.clone()));
+        assert!(!queue.try_insert(key.clone()));
+        assert_eq!(queue.len(), 1);
+        queue.remove(&key);
+        assert!(queue.try_insert(key));
+    }
+
+    #[test]
+    fn cooldown_clear_queue_is_bounded_and_recovers_after_completion() {
+        let queue = CooldownClearQueue::default();
+        let held: Vec<_> = (0..MAX_PENDING_COOLDOWN_CLEARS)
+            .map(|index| (format!("connection-{index}"), None))
+            .collect();
+        for key in &held {
+            assert!(queue.try_insert(key.clone()));
+        }
+        assert_eq!(queue.len(), MAX_PENDING_COOLDOWN_CLEARS);
+        assert!(!queue.try_insert(("overflow".to_owned(), None)));
+        queue.remove(&held[0]);
+        assert!(queue.try_insert(("after-completion".to_owned(), None)));
+        assert_eq!(queue.len(), MAX_PENDING_COOLDOWN_CLEARS);
     }
 }
 
