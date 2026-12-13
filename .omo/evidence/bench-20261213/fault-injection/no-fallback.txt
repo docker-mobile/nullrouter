@@ -1,0 +1,1 @@
+POST /v1/chat/completions to isolated :34128 with synthetic key and only provider fault; fault provider on :8399 explicitly returned HTTP 502. Gateway response: HTTP 502 {"error":{"code":"bad_gateway","message":"[openai-compatible-fault/bench-model] injected upstream failure (reset after 30s)","type":"server_error"}}
