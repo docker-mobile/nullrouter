@@ -128,3 +128,7 @@ The standard verify gate originally hardcoded the shared checkout path and probe
 The verify script now probes the gateway at BASE and static assets at BASE+2. It passed on isolated stack base 33128 at /root/nr-bench/verify-main-final5.log: fmt, pricing check, WASM check, release build, workspace tests, Clippy, dashboard native tests, npm CSS build, CSS contract, wasm-bindgen package, gateway/state/models/dashboard and five static assets all exit 0. An earlier asset probe run was started while a stale verify wrapper also ran; final5 is the single clean authoritative pass. Port helper test benches/test_service_ports.sh passed; it confirms default base+0..7 derivation and refuses overflow.
 
 Official run.sh S1-S6 remains unmeasured because its guard refuses while production owns 20128; this is an explicit evidence gap, not a timing result.
+
+
+## Final verification gate (2026-12-13, commit before this note)
+`scripts/verify.sh` passed 18/18 on the isolated stack at base 33128. Run directory: /root/nr-final/.dev-logs/verify/20261213T192333Z; summary: /root/nr-bench/verify-main-final7.log. Passing stages include fmt, generated pricing check, WASM check, native build, full workspace native tests, all-target Clippy, 277 dashboard tests, npm CSS, CSS contract, wasm-bindgen package, gateway/state/models probes, dashboard page, WASM asset, CSS asset and both fonts.
