@@ -132,3 +132,7 @@ Official run.sh S1-S6 remains unmeasured because its guard refuses while product
 
 ## Final verification gate (2026-12-13, commit before this note)
 `scripts/verify.sh` passed 18/18 on the isolated stack at base 33128. Run directory: /root/nr-final/.dev-logs/verify/20261213T192333Z; summary: /root/nr-bench/verify-main-final7.log. Passing stages include fmt, generated pricing check, WASM check, native build, full workspace native tests, all-target Clippy, 277 dashboard tests, npm CSS, CSS contract, wasm-bindgen package, gateway/state/models probes, dashboard page, WASM asset, CSS asset and both fonts.
+
+
+## Additive official run guard outcome
+The harness guard is now additive: BENCH_GUARD_PORTS can add ports but cannot remove the default 20127/20128 checks. A final run on isolated :33128 with synthetic prefixes mock/bench-model and mock-claude/bench-model correctly refused because production still owns :20128. Log: /root/nr-bench/official-safe.log. The official 12-cell run.sh + ratios.py criterion remains unmet; no guard bypass or production restart was done.
