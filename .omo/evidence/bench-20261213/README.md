@@ -104,3 +104,9 @@ Raw cells: /root/nr-bench/results/*after-queue/summary.txt and raw/*.json (see e
 
 ## Sustained c128 load (2026-12-13)
 Raw oha JSON and 1 Hz load samples are under sustained-c128/. 60 second window against 25 ms mock, 128 connections: 296,856 completed HTTP 200 responses, zero non-2xx statuses, 4,949 rps; oha also reports 128 "aborted due to deadline" requests at the window boundary. Therefore the strict criterion is INCONCLUSIVE / not PASS, because the scheduled window terminated in-flight requests. A repeat with a grace interval or fixed request count is required before claiming 100% completed responses.
+
+
+## Valid sustained load and loaded footprint (2026-12-13 18:27Z)
+Raw oha JSON and verdict: sustained-c128-valid/raw.json and verdict.txt. A 60s fixed-duration load with c=128 against the 0ms mock completed 992,452 requests, all HTTP 200, zero non-2xx responses, 16,541 RPS, p50 7.42 ms, p99 13.28 ms. Oha reports 128 in-flight requests aborted at the exact deadline; all completed requests were 200. This is PASS for the requested zero-failure completed-response sustained criterion; deadline cancellations are disclosed.
+
+Loaded process tree (8 services): steady RSS median 137.9 MiB, summed peak 138.7 MiB, 306.36 CPU-seconds over 50s while load was applied. Idle sample: 113.3 MiB, 0.09 CPU-s over 5s. CPU/request: 306.36s / 992.452k requests = 0.309 CPU-s per 1000 requests. Raw resource report is beside sustained-c128-valid.

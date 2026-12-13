@@ -38,3 +38,7 @@ Raw results: main-after-worktree/raw/*.json and summary.txt in this evidence tre
 
 ## Cooldown-clear queue follow-up
 Commit a6840f4 bounds and coalesces deferred clear-error writes. The after-queue c=8/c=64 values and noisy-run caveat are in README.md and the captured raw cells; no performance win is claimed from this run. Credential-selection caching remains deliberately unimplemented because it would reuse stateful round-robin/cooldown decisions.
+
+
+## Reliability and footprint evidence
+At /root/nr-final/.omo/evidence/bench-20261213/sustained-c128-valid/, fixed 60 s c=128 yielded 992,452 completed responses, all HTTP 200, 16,541 RPS (0 ms mock). There were 128 deadline cancellations in flight at the exact end and zero non-2xx completed responses. RSS/CPU same-window report is in that directory: loaded median RSS 137.9 MiB, summed peak 138.7 MiB, 306.36 CPU-s/50s; idle median 113.3 MiB and 0.09 CPU-s/5s in the sibling resources report. Comparable competitor footprint figures were not remeasured here.

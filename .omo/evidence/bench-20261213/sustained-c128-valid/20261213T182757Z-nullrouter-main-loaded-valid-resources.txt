@@ -1,0 +1,37 @@
+label: nullrouter-main-loaded-valid
+date: 2026-12-13T18:27:58Z
+ports: 33128,33129,33130,33131,33132,33133,33134,33135
+processes: 8
+  3316873 nullrouter-gate
+  3316744 nullrouter-api
+  3316854 nullrouter-dash
+  3316803 nullrouter-cata
+  3316723 nullrouter-runt
+  3316772 nullrouter-even
+  3316697 nullrouter-stat
+  3316831 nullrouter-auth
+window: 50s at 0.2s
+
+per-process (peak RSS, CPU-seconds over the window)
+  nullrouter-gate (3316873)        17.2 MiB   29.14 s
+  nullrouter-api (3316744)         21.0 MiB    0.07 s
+  nullrouter-dash (3316854)        15.8 MiB    0.08 s
+  nullrouter-cata (3316803)         7.6 MiB    0.05 s
+  nullrouter-runt (3316723)        32.5 MiB  194.62 s
+  nullrouter-even (3316772)        15.7 MiB    0.06 s
+  nullrouter-stat (3316697)        20.4 MiB   82.29 s
+  nullrouter-auth (3316831)         8.5 MiB    0.05 s
+
+processes:          8
+samples:            207
+steady-state RSS:   137.9 MiB (median of summed samples)
+peak RSS:           138.7 MiB (sum of per-process peaks)
+CPU-seconds:        306.36 over 50s
+
+Note: peak RSS sums each process's own peak, which slightly overstates a true
+simultaneous peak -- the peaks need not coincide. Stated rather than smoothed,
+because the alternative is sampling the sum and missing short spikes entirely.
+
+To make CPU comparable across routers, divide by the request count the load tool
+reported for the same window: CPU-seconds per 1000 requests is the honest
+efficiency figure. Instantaneous CPU%% is not, and neither is this number alone.
