@@ -42,3 +42,7 @@ Commit a6840f4 bounds and coalesces deferred clear-error writes. The after-queue
 
 ## Reliability and footprint evidence
 At /root/nr-final/.omo/evidence/bench-20261213/sustained-c128-valid/, fixed 60 s c=128 yielded 992,452 completed responses, all HTTP 200, 16,541 RPS (0 ms mock). There were 128 deadline cancellations in flight at the exact end and zero non-2xx completed responses. RSS/CPU same-window report is in that directory: loaded median RSS 137.9 MiB, summed peak 138.7 MiB, 306.36 CPU-s/50s; idle median 113.3 MiB and 0.09 CPU-s/5s in the sibling resources report. Comparable competitor footprint figures were not remeasured here.
+
+
+## Official comparison gate limitation
+The stock benches/run.sh attempt refused because live production uses port 20128; log: /root/nr-bench/official-final5.log. No production service was stopped and the guard was not bypassed. The custom same-mock oha grids are indicative only and do not meet the official ratios.py criterion.

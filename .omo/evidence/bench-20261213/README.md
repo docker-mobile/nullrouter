@@ -110,3 +110,7 @@ Raw oha JSON and 1 Hz load samples are under sustained-c128/. 60 second window a
 Raw oha JSON and verdict: sustained-c128-valid/raw.json and verdict.txt. A 60s fixed-duration load with c=128 against the 0ms mock completed 992,452 requests, all HTTP 200, zero non-2xx responses, 16,541 RPS, p50 7.42 ms, p99 13.28 ms. Oha reports 128 in-flight requests aborted at the exact deadline; all completed requests were 200. This is PASS for the requested zero-failure completed-response sustained criterion; deadline cancellations are disclosed.
 
 Loaded process tree (8 services): steady RSS median 137.9 MiB, summed peak 138.7 MiB, 306.36 CPU-seconds over 50s while load was applied. Idle sample: 113.3 MiB, 0.09 CPU-s over 5s. CPU/request: 306.36s / 992.452k requests = 0.309 CPU-s per 1000 requests. Raw resource report is beside sustained-c128-valid.
+
+
+## Official benches/run.sh comparison gate outcome
+Attempted on the isolated main stack at :33128. The stock run.sh guard refused all trials because the live production gateway listens on :20128 ("port 20128 is also listening"). The guard's purpose is to prevent simultaneous routers on one CPU. I did not stop or bypass production. Therefore the captured custom oha mock-floor grids do not satisfy the official 12-cell run.sh + ratios.py criterion; official comparative baseline/after remains not obtained. The refusal is retained at /root/nr-bench/official-final5.log.
