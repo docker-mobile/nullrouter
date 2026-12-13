@@ -6,6 +6,7 @@ mod at_rest;
 mod console_logs;
 mod internal;
 mod migrate;
+mod pricing;
 mod provider_nodes;
 mod responses;
 mod routes;
@@ -27,6 +28,7 @@ pub fn configure(config: &mut actix_web::web::ServiceConfig) {
     routes::configure(config);
     provider_nodes::configure(config);
     internal::configure(config);
+    pricing::configure(config);
     console_logs::configure(config);
     users::configure(config);
 }

@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 mod auth;
 mod errors;
 mod mcp;
+mod usage;
 
 pub use auth::INTERNAL_CONSOLE_LOGS_PATH;
 pub use auth::{
@@ -17,6 +18,7 @@ pub use errors::{
     provider_execution_error, responses_failed_event,
 };
 pub use mcp::{BRIDGEABLE_PLUGINS, BridgeablePlugin, bridgeable_plugin};
+pub use usage::UsageReport;
 
 const PROVIDER_ROWS: [(&str, &str, &str); 4] = [
     ("Claude", "/providers/claude.png", "OAuth-ready reference"),

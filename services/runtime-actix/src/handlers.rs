@@ -9,7 +9,11 @@
     reason = "actix handlers run on a !Send per-worker executor; HttpRequest is !Send by design"
 )]
 
-use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
+#[cfg(test)]
+mod audio_tests;
+pub(crate) mod transcription;
+
+use actix_web::{HttpMessage, HttpRequest, HttpResponse, http::StatusCode, web};
 use nullrouter_execute::build_error_body;
 use nullrouter_providers::{Format, detect_format, detect_format_by_endpoint};
 use serde_json::Value;
@@ -119,16 +123,18 @@ pub(crate) async fn gemini_generation(
     let tail = path.into_inner();
     let stream = tail.contains(":streamGenerateContent");
     let model = gemini_model_from_tail(&tail);
-    if let Some(rejection) = runtime
+    let api_key_id = match runtime
         .enforce_api_key(extract_api_key(&request), Some(model.as_str()))
         .await
     {
-        return Ok(rejection);
-    }
+        Ok(id) => id,
+        Err(rejection) => return Ok(rejection),
+    };
 
     Ok(runtime
         .execute_chat(ChatContext {
             endpoint: request.path(),
+            api_key_id: api_key_id.as_deref(),
             body: payload,
             stream,
             // The body is already Gemini-shaped on this endpoint.
@@ -202,6 +208,40 @@ pub(crate) async fn audio_transcriptions(
     request: HttpRequest,
     body: web::Bytes,
 ) -> Result<HttpResponse, RuntimeError> {
+    if request
+        .content_type()
+        .eq_ignore_ascii_case("multipart/form-data")
+    {
+        let content_type = header_str(&request, "content-type").unwrap_or_default();
+        let mime = request.mime_type().ok().flatten();
+        let boundary = mime
+            .as_ref()
+            .and_then(|m| m.get_param("boundary"))
+            .ok_or_else(|| RuntimeError::bad_request("Missing multipart boundary"))?;
+        let upload = transcription::Upload::parse(&body, content_type, boundary.as_str())?;
+        let api_key_id = match runtime
+            .enforce_api_key(extract_api_key(&request), Some(upload.requested_model))
+            .await
+        {
+            Ok(id) => id,
+            Err(rejection) => return Ok(rejection),
+        };
+        return Ok(runtime
+            .execute_passthrough(
+                ChatContext {
+                    endpoint: request.path(),
+                    api_key_id: api_key_id.as_deref(),
+                    requested_model: upload.requested_model.to_owned(),
+                    body: Value::Null,
+                    stream: false,
+                    source_format: Format::OpenAi,
+                    pxpipe: None,
+                    context_relay: false,
+                },
+                Some(upload),
+            )
+            .await);
+    }
     passthrough_entrypoint(&runtime, &request, &body, &["model", "file"]).await
 }
 
@@ -254,16 +294,18 @@ pub(crate) async fn video_create(
         ));
     };
 
-    if let Some(rejection) = runtime
+    let api_key_id = match runtime
         .enforce_api_key(extract_api_key(&request), None)
         .await
     {
-        return Ok(rejection);
-    }
+        Ok(id) => id,
+        Err(rejection) => return Ok(rejection),
+    };
 
     Ok(runtime
         .execute_video(&video::VideoRequest {
             endpoint: request.path(),
+            api_key_id: api_key_id.as_deref(),
             action: Some(action),
             job_id: None,
             body: &body,
@@ -287,16 +329,18 @@ pub(crate) async fn video_status(
             &nullrouter_execute::build_error_body(400, "Missing video request id"),
         ));
     }
-    if let Some(rejection) = runtime
+    let api_key_id = match runtime
         .enforce_api_key(extract_api_key(&request), None)
         .await
     {
-        return Ok(rejection);
-    }
+        Ok(id) => id,
+        Err(rejection) => return Ok(rejection),
+    };
 
     Ok(runtime
         .execute_video(&video::VideoRequest {
             endpoint: request.path(),
+            api_key_id: api_key_id.as_deref(),
             action: None,
             job_id: Some(&job_id),
             body: &[],
@@ -380,12 +424,13 @@ async fn chat_entrypoint(
     let payload: Value = parse_json(body)?;
     let typed: ChatPayload = parse_json(body)?;
     let model = typed.required_model()?.to_owned();
-    if let Some(rejection) = runtime
+    let api_key_id = match runtime
         .enforce_api_key(extract_api_key(request), Some(model.as_str()))
         .await
     {
-        return Ok(rejection);
-    }
+        Ok(id) => id,
+        Err(rejection) => return Ok(rejection),
+    };
     let endpoint = request.path();
 
     // Endpoint wins over body shape, matching upstream precedence.
@@ -397,6 +442,7 @@ async fn chat_entrypoint(
     Ok(runtime
         .execute_chat(ChatContext {
             endpoint,
+            api_key_id: api_key_id.as_deref(),
             body: payload,
             stream,
             source_format,
@@ -456,26 +502,31 @@ async fn passthrough_entrypoint(
             ));
         }
     }
-    if let Some(rejection) = runtime
+    let api_key_id = match runtime
         .enforce_api_key(extract_api_key(request), Some(model))
         .await
     {
-        return Ok(rejection);
-    }
+        Ok(id) => id,
+        Err(rejection) => return Ok(rejection),
+    };
     // Taken owned before `payload` moves, since `model` borrows from it.
     let requested_model = model.to_owned();
     Ok(runtime
-        .execute_passthrough(ChatContext {
-            endpoint: request.path(),
-            // Moved, not cloned: `payload` is not read after this.
-            body: payload,
-            stream: false,
-            // No translation: the provider receives the client's shape.
-            source_format: Format::OpenAi,
-            requested_model,
-            // Passthrough sends the client's own bytes; nothing reshapes them.
-            pxpipe: None,
-            context_relay: !context_relay_off(request),
-        })
+        .execute_passthrough(
+            ChatContext {
+                endpoint: request.path(),
+                api_key_id: api_key_id.as_deref(),
+                // Moved, not cloned: `payload` is not read after this.
+                body: payload,
+                stream: false,
+                // No translation: the provider receives the client's shape.
+                source_format: Format::OpenAi,
+                requested_model,
+                // Passthrough sends the client's own bytes; nothing reshapes them.
+                pxpipe: None,
+                context_relay: !context_relay_off(request),
+            },
+            None,
+        )
         .await)
 }

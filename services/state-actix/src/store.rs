@@ -100,6 +100,8 @@ pub(crate) struct StateSnapshot {
     pub(crate) settings: Settings,
     #[serde(default)]
     pub(crate) usage: crate::usage::UsageLog,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) pricing_overrides: crate::pricing::PricingCatalog,
     /// The translator inspector's saved panes, keyed by upstream's file name.
     ///
     /// Upstream writes these to `logs/translator/*` on the app's own working directory. They
@@ -1910,7 +1912,14 @@ impl StateStore {
         input: crate::usage::UsageInput,
     ) -> Result<crate::usage::UsageRecord, StoreError> {
         let now_ms = now_millis();
-        self.write_snapshot_deferred(|snapshot| snapshot.usage.record(input, now_ms))
+        self.write_snapshot_deferred(|snapshot| {
+            let rate = crate::pricing::blended_rate(
+                &snapshot.pricing_overrides,
+                &input.provider,
+                &input.model,
+            );
+            snapshot.usage.record_at_rate(input, now_ms, rate)
+        })
     }
 
     /// Aggregate usage stats.

@@ -50,6 +50,15 @@ pub(crate) fn empty(status: StatusCode) -> HttpResponse {
     builder.finish()
 }
 
+pub(crate) fn audio_stream(status: StatusCode, upstream: reqwest::Response) -> HttpResponse {
+    let mut builder = HttpResponse::build(status);
+    apply_cors(&mut builder);
+    if let Some(content_type) = upstream.headers().get(reqwest::header::CONTENT_TYPE) {
+        builder.insert_header((CONTENT_TYPE, content_type.as_bytes()));
+    }
+    builder.streaming(upstream.bytes_stream())
+}
+
 /// Stream SSE frames as they are produced.
 ///
 /// Preferred over [`sse_body`] for provider responses: the client receives each

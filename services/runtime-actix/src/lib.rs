@@ -1,3 +1,4 @@
+mod admission;
 mod combo;
 mod errors;
 mod fusion;

@@ -17,6 +17,7 @@ use std::time::Instant;
 
 use actix_web::HttpResponse;
 use actix_web::http::StatusCode;
+use nullrouter_contracts::UsageReport;
 use nullrouter_execute::errors::{format_provider_error, parse_upstream_error};
 use nullrouter_execute::{
     Credentials, ExecuteRequest, Executor, ProbeCache, RefreshCache, Tuning, build_error_body,
@@ -34,7 +35,7 @@ use crate::combo::{
 };
 use crate::fusion;
 use crate::responses;
-use crate::state_client::{RoutingContext, Selection, StateClient, UsageReport};
+use crate::state_client::{RoutingContext, Selection, StateClient};
 
 /// The operator's execution tuning, resolved from the routing context's
 /// settings projection: 0 falls back to the boot constant, so a 0 never
@@ -301,6 +302,7 @@ fn inject_context_relay(body: &mut Value) {
 pub(crate) struct ChatContext<'a> {
     /// Client-visible path, for format detection and usage attribution.
     pub endpoint: &'a str,
+    pub api_key_id: Option<&'a str>,
     /// Parsed request body.
     pub body: Value,
     /// Whether the client asked for a stream.
@@ -338,6 +340,8 @@ pub(crate) struct PxpipeSettings {
 /// relative to the previous request, so the cursor has to outlive one call.
 #[derive(Debug, Clone)]
 pub struct Runtime {
+    #[cfg(test)]
+    pub(crate) media_test_endpoint: Option<String>,
     executor: Executor,
     state: StateClient,
     rotation: RotationState,
@@ -369,6 +373,8 @@ impl Runtime {
     /// Runtime wired to the state service from the environment.
     pub fn new() -> Self {
         Self {
+            #[cfg(test)]
+            media_test_endpoint: None,
             executor: Executor::new(),
             state: StateClient::from_env(),
             rotation: RotationState::new(),
@@ -381,6 +387,8 @@ impl Runtime {
     /// Runtime pointed at an explicit state address, for tests.
     pub fn with_state_addr(addr: &str) -> Self {
         Self {
+            #[cfg(test)]
+            media_test_endpoint: None,
             executor: Executor::new(),
             state: StateClient::new(addr),
             rotation: RotationState::new(),
@@ -396,6 +404,8 @@ impl Runtime {
     /// `DATA_DIR` or `$HOME` the suite happened to run under.
     pub fn with_state_addr_and_pxpipe_dir(addr: &str, data_dir: &std::path::Path) -> Self {
         Self {
+            #[cfg(test)]
+            media_test_endpoint: None,
             executor: Executor::new(),
             state: StateClient::new(addr),
             rotation: RotationState::new(),
@@ -591,39 +601,43 @@ impl Runtime {
     /// [`key_quota_denial`]); an unrestricted key and every request on a gate
     /// without a key behave exactly as before.
     ///
-    /// Returns an error response when the request must be rejected.
+    /// Return the managed key's ID for usage attribution, or an error response if denied.
     pub(crate) async fn enforce_api_key(
         &self,
         api_key: Option<&str>,
         requested_target: Option<&str>,
-    ) -> Option<HttpResponse> {
+    ) -> Result<Option<String>, HttpResponse> {
         let presented = api_key.map(str::trim).filter(|key| !key.is_empty());
         let Some(gate) = self.state.api_key_gate(presented).await else {
             // State is the authority for admission. A gate-route failure cannot be treated as a
             // public setting: credential selection is a separate route and may still be available.
-            return Some(responses::json(
+            return Err(responses::json(
                 StatusCode::SERVICE_UNAVAILABLE,
                 &build_error_body(503, "API-key gate unavailable"),
             ));
         };
         if !gate.require_api_key {
-            return None;
+            return Ok(if presented.is_some() && gate.valid && gate.active {
+                gate.key_id
+            } else {
+                None
+            });
         }
         if presented.is_none() {
-            return Some(responses::json(
+            return Err(responses::json(
                 StatusCode::UNAUTHORIZED,
                 &build_error_body(401, "Missing API key"),
             ));
         }
         if gate.valid && gate.active {
             if let Some(violation) = self.key_scope_violation(&gate, requested_target).await {
-                return Some(key_scope_denial(violation));
+                return Err(key_scope_denial(violation));
             }
             // The scope verdict owns a restricted key's model choice; the quota
             // windows only gate the requests a scoped key is allowed to make.
-            return key_quota_denial(&gate);
+            return key_quota_denial(&gate).map_or(Ok(gate.key_id), Err);
         }
-        Some(responses::json(
+        Err(responses::json(
             StatusCode::UNAUTHORIZED,
             &build_error_body(401, "Invalid API key"),
         ))
@@ -815,6 +829,7 @@ impl Runtime {
                 // model, as upstream defaults when no judge is configured.
                 let judge_context = ChatContext {
                     endpoint: context.endpoint,
+                    api_key_id: context.api_key_id,
                     body: fusion::judge_body(&context.body, &answers),
                     stream: context.stream,
                     source_format: context.source_format,
@@ -1271,7 +1286,11 @@ impl Runtime {
         clippy::too_many_lines,
         reason = "one linear non-chat dispatch: resolve, select, execute, record"
     )]
-    pub(crate) async fn execute_passthrough(&self, context: ChatContext<'_>) -> HttpResponse {
+    pub(crate) async fn execute_passthrough(
+        &self,
+        context: ChatContext<'_>,
+        upload: Option<crate::handlers::transcription::Upload<'_>>,
+    ) -> HttpResponse {
         // On these endpoints a bare token names a provider, not a model alias:
         // `/v1/search` takes `provider: "tavily"`. Running it through model
         // inference would misroute it to the default chat provider.
@@ -1345,30 +1364,40 @@ impl Runtime {
             object.insert("model".to_owned(), Value::String(upstream));
         }
 
-        match self
-            .executor
-            .execute_at(
-                endpoint,
-                ExecuteRequest {
+        #[cfg(test)]
+        let endpoint = self.media_test_endpoint.as_deref().unwrap_or(endpoint);
+        let outcome = if let Some(upload) = upload {
+            let model = model::upstream_model_id(&target.provider, &target.model);
+            self.executor
+                .execute_raw(nullrouter_execute::RawRequest {
                     provider: &target.provider,
-                    body: &body,
-                    stream: false,
+                    url: endpoint,
+                    post: true,
+                    body: &upload.for_model(&model),
+                    content_type: Some(upload.content_type),
                     credentials: &credentials,
-                },
-            )
-            .await
-        {
+                    extra_headers: &[("Accept", "*/*")],
+                })
+                .await
+        } else {
+            self.executor
+                .execute_at(
+                    endpoint,
+                    ExecuteRequest {
+                        provider: &target.provider,
+                        body: &body,
+                        stream: false,
+                        credentials: &credentials,
+                    },
+                )
+                .await
+        };
+        match outcome {
             Ok(outcome) => {
                 // reqwest and actix-web resolve different `http` versions, so
                 // statuses cross the boundary as u16.
                 let upstream_status = outcome.status().as_u16();
                 let succeeded = outcome.is_success();
-                let payload = outcome
-                    .response
-                    .json::<Value>()
-                    .await
-                    .unwrap_or(Value::Null);
-
                 self.record(
                     &context,
                     &target,
@@ -1380,14 +1409,22 @@ impl Runtime {
                     (!succeeded).then(|| format!("upstream returned {upstream_status}")),
                 );
 
+                let status =
+                    StatusCode::from_u16(upstream_status).unwrap_or(StatusCode::BAD_GATEWAY);
+                if matches!(kind, ServiceKind::TextToSpeech | ServiceKind::SpeechToText) {
+                    return responses::audio_stream(status, outcome.response);
+                }
+                let payload = outcome
+                    .response
+                    .json::<Value>()
+                    .await
+                    .unwrap_or(Value::Null);
                 if payload.is_null() {
                     return responses::json(
                         StatusCode::BAD_GATEWAY,
                         &build_error_body(502, "upstream returned an unreadable body"),
                     );
                 }
-                let status =
-                    StatusCode::from_u16(upstream_status).unwrap_or(StatusCode::BAD_GATEWAY);
                 responses::json(status, &payload)
             }
             Err(error) => {
@@ -1751,6 +1788,18 @@ impl Runtime {
             .await;
         let dispatch_body = dispatch_body.as_ref().unwrap_or(&translated.body);
 
+        let permit = match crate::admission::acquire(&target.provider).await {
+            Ok(permit) => permit,
+            Err(message) => {
+                return Attempt::Responded(self.fail(
+                    context,
+                    target,
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    message,
+                ));
+            }
+        };
+
         // A run ends when its budget or wall clock runs out, which is before the token's own
         // `expires`: the gateway then answers 401 while the cached token still looks fresh. One
         // renewal per attempt covers that, and a second 401 becomes a normal upstream error instead of
@@ -1866,6 +1915,7 @@ impl Runtime {
                 target_format,
                 state,
                 started,
+                permit,
             )
         } else {
             self.json_response(
@@ -1904,6 +1954,7 @@ impl Runtime {
         target_format: Format,
         mut state: StreamState,
         started: Instant,
+        permit: crate::admission::Permit<'static>,
     ) -> Attempt {
         // Bounded so a slow client applies backpressure to the provider read
         // rather than letting frames accumulate without limit.
@@ -1911,6 +1962,7 @@ impl Runtime {
 
         let source_format = context.source_format;
         let endpoint = context.endpoint.to_owned();
+        let api_key_id = context.api_key_id.map(str::to_owned);
         let state_client = self.state.clone();
         let usage_target = target.clone();
         let connection_id = credentials.connection_id.clone();
@@ -1927,8 +1979,9 @@ impl Runtime {
         // replies can take the whole-body framing path instead of the SSE line parser.
         let json_upstream = !outcome.is_event_stream();
 
-        actix_web::rt::spawn(async move {
-            let summary = if binary_upstream {
+        let disconnect = sender.clone();
+        let pipe = async move {
+            if binary_upstream {
                 nullrouter_execute::pipe_binary_stream(
                     outcome.response,
                     target_format,
@@ -1956,7 +2009,13 @@ impl Runtime {
                     ChannelSink { sender },
                 )
                 .await
-            };
+            }
+        };
+
+        actix_web::rt::spawn(async move {
+            let summary = permit.read(disconnect.closed(), pipe).await;
+            drop(disconnect);
+            let Some(summary) = summary else { return };
 
             // An upstream that reports a rejection inside its stream body, after the headers already said
             // 200, is the one case where a failure cannot become a status code. Recording it keeps the
@@ -1989,8 +2048,9 @@ impl Runtime {
                 provider: usage_target.provider,
                 model: usage_target.model,
                 connection_id: Some(connection_id),
+                api_key_id,
                 endpoint: Some(endpoint),
-                status: "success".to_owned(),
+                status: Some("success".to_owned()),
                 status_code: Some(200),
                 prompt_tokens: usage.prompt_tokens,
                 completion_tokens: usage.completion_tokens,
@@ -2280,8 +2340,9 @@ impl Runtime {
             provider: target.provider.clone(),
             model: target.model.clone(),
             connection_id: credentials.map(|credentials| credentials.connection_id.clone()),
+            api_key_id: context.api_key_id.map(str::to_owned),
             endpoint: Some(context.endpoint.to_owned()),
-            status: status.to_owned(),
+            status: Some(status.to_owned()),
             status_code,
             prompt_tokens: usage.prompt_tokens,
             completion_tokens: usage.completion_tokens,
@@ -2302,7 +2363,7 @@ impl Runtime {
             endpoint = %report.endpoint.as_deref().unwrap_or("-"),
             provider = %report.provider,
             model = %report.model,
-            status = %report.status,
+            status = %status,
             status_code = report.status_code.unwrap_or(0),
             latency_ms = report.latency_ms,
             prompt_tokens = report.prompt_tokens,

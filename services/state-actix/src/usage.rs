@@ -8,11 +8,12 @@
 use std::collections::BTreeMap;
 
 use nullrouter_contracts::QuotaWindowUsage;
-use nullrouter_providers::model_pricing;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::internal::usage_query::{civil_from_days, days_from_civil};
+
+pub(crate) use nullrouter_contracts::UsageReport as UsageInput;
 
 /// Cap on retained request records, so the state file cannot grow without
 /// bound. Aggregate totals are kept separately and are never trimmed.
@@ -54,40 +55,11 @@ pub(crate) struct UsageRecord {
     /// Total wall-clock duration in milliseconds.
     #[serde(default)]
     pub latency_ms: u64,
-    /// Estimated cost of the request in USD, from the registry's pricing
-    /// table; absent when the model is unpriced (local or free), i.e. it has
-    /// no bill the spend windows could count.
+    /// Estimated cost in USD at the effective price when recorded; absent
+    /// when no price is known. The spend windows count only known charges.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-/// What the runtime reports after a request finishes.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct UsageInput {
-    pub provider: String,
-    pub model: String,
-    #[serde(default)]
-    pub connection_id: Option<String>,
-    #[serde(default)]
-    pub api_key_id: Option<String>,
-    #[serde(default)]
-    pub endpoint: Option<String>,
-    #[serde(default)]
-    pub status: Option<String>,
-    #[serde(default)]
-    pub status_code: Option<u16>,
-    #[serde(default)]
-    pub prompt_tokens: u64,
-    #[serde(default)]
-    pub completion_tokens: u64,
-    #[serde(default)]
-    pub cached_tokens: u64,
-    #[serde(default)]
-    pub latency_ms: u64,
-    #[serde(default)]
     pub error: Option<String>,
 }
 
@@ -122,12 +94,27 @@ pub(crate) struct UsageLog {
 }
 
 impl UsageLog {
-    /// Append a record, trimming the oldest once the cap is reached.
+    #[cfg(test)]
     pub(crate) fn record(&mut self, input: UsageInput, now_ms: u64) -> UsageRecord {
+        let rate = nullrouter_providers::model_pricing(&input.model)
+            .map(nullrouter_providers::capabilities::ModelPricing::blended_per_1m);
+        self.record_at_rate(input, now_ms, rate)
+    }
+
+    /// Append a record at the effective blended USD rate per million tokens.
+    pub(crate) fn record_at_rate(
+        &mut self,
+        input: UsageInput,
+        now_ms: u64,
+        rate_per_million: Option<f64>,
+    ) -> UsageRecord {
         self.sequence = self.sequence.saturating_add(1);
         let total_tokens = input.prompt_tokens.saturating_add(input.completion_tokens);
-        // Estimated before the struct literal: the literal moves `input.model`.
-        let cost_usd = estimate_cost_usd(&input.model, total_tokens);
+        let cost_usd = rate_per_million.and_then(|rate| {
+            let tokens = f64::from(u32::try_from(total_tokens).unwrap_or(u32::MAX));
+            let cost = rate * (tokens / 1_000_000.0);
+            cost.is_finite().then_some(cost)
+        });
 
         let record = UsageRecord {
             id: format!("req_{}", self.sequence),
@@ -270,6 +257,7 @@ impl UsageLog {
         let today_start = now_ms.saturating_sub(now_ms % DAY_MS);
         let mut today_requests = 0_u64;
         let mut today_tokens = 0_u64;
+        let mut today_cost = None;
         let mut recorded_cost = 0.0_f64;
         for record in &self.records {
             if let Some(cost) = record.cost_usd {
@@ -278,6 +266,9 @@ impl UsageLog {
             if record.timestamp >= today_start {
                 today_requests = today_requests.saturating_add(1);
                 today_tokens = today_tokens.saturating_add(record.total_tokens);
+                if let Some(cost) = record.cost_usd {
+                    *today_cost.get_or_insert(0.0) += cost;
+                }
             }
         }
 
@@ -289,12 +280,7 @@ impl UsageLog {
             "totalCost": recorded_cost,
             "requestsToday": today_requests,
             "tokensToday": today_tokens,
-            "costToday": self
-                .records
-                .iter()
-                .filter(|record| record.timestamp >= today_start)
-                .filter_map(|record| record.cost_usd)
-                .sum::<f64>(),
+            "costToday": today_cost,
             "byProvider": buckets_to_value(&by_provider),
             "byModel": buckets_to_value(&by_model),
             "byAccount": buckets_to_value(&by_account),
@@ -381,22 +367,6 @@ fn buckets_to_value(buckets: &BTreeMap<&str, Buckets>) -> Value {
             .map(|(key, bucket)| ((*key).to_owned(), bucket.to_value()))
             .collect(),
     )
-}
-
-/// Blended-rate estimate of one request's cost, from the registry's pricing
-/// table.
-///
-/// `None` when the model is unpriced (local or free): the spend windows count
-/// only what pricing can bill. The blended rate is the same 70/30 input/output
-/// blend the cost-aware ordering pass uses, so the estimate is comparable, not
-/// an invoice.
-fn estimate_cost_usd(model: &str, total_tokens: u64) -> Option<f64> {
-    let pricing = model_pricing(model)?;
-    // The ring holds at most 1000 rows per key-window read, and no single
-    // request approaches u32::MAX tokens; saturating keeps a corrupt row from
-    // wrapping the estimate negative-ward.
-    let tokens = f64::from(u32::try_from(total_tokens).unwrap_or(u32::MAX));
-    Some(pricing.blended_per_1m() * tokens / 1_000_000.0)
 }
 
 /// The current calendar month as `YYYY-MM` (UTC), from epoch millis.
@@ -576,6 +546,22 @@ mod tests {
 
         assert!(model_pricing("llama-local").is_none());
         assert_eq!(record.cost_usd, None);
+    }
+
+    #[test]
+    fn today_cost_distinguishes_unknown_from_a_known_zero() -> serde_json::Result<()> {
+        let mut log = UsageLog::default();
+        let unknown = log.record(input("local", "llama-local", 10, 5), 1000);
+        assert!(serde_json::to_value(unknown)?.get("costUsd").is_none());
+        assert_eq!(log.stats(1000).get("costToday"), Some(&json!(null)));
+
+        let zero = log.record(input("anthropic", PRICED_MODEL, 0, 0), 2000);
+        assert_eq!(
+            serde_json::to_value(zero)?.get("costUsd"),
+            Some(&json!(0.0))
+        );
+        assert_eq!(log.stats(2000).get("costToday"), Some(&json!(0.0)));
+        Ok(())
     }
 
     #[test]

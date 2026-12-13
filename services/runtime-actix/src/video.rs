@@ -204,6 +204,7 @@ pub(crate) fn rotates_on(status: u16) -> bool {
 pub(crate) struct VideoRequest<'a> {
     /// Client-visible path, for usage attribution.
     pub endpoint: &'a str,
+    pub api_key_id: Option<&'a str>,
     /// `Some` for a creation POST, `None` for a poll.
     pub action: Option<VideoAction>,
     /// `Some` for a poll.
@@ -267,6 +268,7 @@ impl Runtime {
         // large multipart upload is never cloned into it.
         let context = ChatContext {
             endpoint: request.endpoint,
+            api_key_id: request.api_key_id,
             body: Value::Null,
             stream: false,
             source_format: nullrouter_providers::Format::OpenAi,
