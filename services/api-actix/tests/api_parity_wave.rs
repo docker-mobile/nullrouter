@@ -10,6 +10,9 @@ use serde_json::Value;
 
 use nullrouter_api::{AppConfig, RuntimeClient, StateClient, TunnelManager, configure};
 
+#[path = "support/pricing_state.rs"]
+mod pricing_state;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// A closed loopback port: usage reads fall back to the zeroed shape,
@@ -25,10 +28,21 @@ async fn request_json(
     uri: &str,
     body: &str,
 ) -> TestResult<(StatusCode, Value)> {
+    let pricing_state = if uri == "/api/pricing" {
+        Some(pricing_state::PricingState::start(
+            nullrouter_state::StateStore::memory(),
+        )?)
+    } else {
+        None
+    };
+    let state_client = pricing_state.as_ref().map_or_else(
+        || StateClient::new(UNREACHABLE_STATE_ADDR),
+        pricing_state::PricingState::client,
+    );
     let app = test::init_service(
         App::new()
             .app_data(web::Data::new(app_config()))
-            .app_data(web::Data::new(StateClient::new(UNREACHABLE_STATE_ADDR)))
+            .app_data(web::Data::new(state_client))
             .app_data(web::Data::new(RuntimeClient::new(UNREACHABLE_STATE_ADDR)))
             .app_data(web::Data::new(TunnelManager::new()))
             .configure(configure),

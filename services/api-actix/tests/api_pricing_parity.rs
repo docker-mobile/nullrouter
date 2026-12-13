@@ -9,6 +9,9 @@ use serde_json::Value;
 
 use nullrouter_api::{AppConfig, RuntimeClient, StateClient, TunnelManager, configure};
 
+#[path = "support/pricing_state.rs"]
+mod pricing_state;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// A closed loopback port: usage reads fall back to the zeroed shape,
@@ -20,10 +23,11 @@ const fn app_config() -> AppConfig {
 }
 
 async fn request_json(method: Method, uri: &str, body: &str) -> TestResult<(StatusCode, Value)> {
+    let state = pricing_state::PricingState::start(nullrouter_state::StateStore::memory())?;
     let app = test::init_service(
         App::new()
             .app_data(web::Data::new(app_config()))
-            .app_data(web::Data::new(StateClient::new(UNREACHABLE_STATE_ADDR)))
+            .app_data(web::Data::new(state.client()))
             .app_data(web::Data::new(RuntimeClient::new(UNREACHABLE_STATE_ADDR)))
             .app_data(web::Data::new(TunnelManager::new()))
             .configure(configure),
@@ -49,11 +53,11 @@ fn field<'a>(json: &'a Value, name: &str) -> TestResult<&'a Value> {
 
 #[actix_rt::test]
 async fn pricing_routes_match_the_stateful_json_contract() -> TestResult {
-    // Given: pricing starts with the upstream provider defaults for this Actix app instance.
+    let state = pricing_state::PricingState::start(nullrouter_state::StateStore::memory())?;
     let app = test::init_service(
         App::new()
             .app_data(web::Data::new(app_config()))
-            .app_data(web::Data::new(StateClient::new(UNREACHABLE_STATE_ADDR)))
+            .app_data(web::Data::new(state.client()))
             .app_data(web::Data::new(RuntimeClient::new(UNREACHABLE_STATE_ADDR)))
             .app_data(web::Data::new(TunnelManager::new()))
             .configure(configure),
