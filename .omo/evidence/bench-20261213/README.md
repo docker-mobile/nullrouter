@@ -92,3 +92,15 @@ Fresh run from pushed main 88dd581 (raw in main-after-worktree/): c=8 added p50 
 
 ## Full verify gate (run /root/nr-work/.dev-logs/verify/20261213T171859Z)
 All source checks passed: format, pricing generated-data check, WASM check, native workspace build, 2,000+ native tests, workspace Clippy, 277 dashboard tests, CSS build, CSS contract, and WASM bundle generation. Gateway/state/models/dashboard HTML probes passed on isolated base 31128. Four static asset probes returned 404 because the worktree dashboard host binary used for the isolated stack was compiled from a different checkout's static root; the project verify script's WASM bundle step built assets in /root/nr-work, but its static host binds a compile-time CARGO_MANIFEST_DIR and there is no supported static-root override. I did not route asset requests through the live production host. A fresh dashboard-host build from /root/nr-final was attempted but could not bind its default 20130 because the production/dev host already owns that port; no live service was stopped. Thus static asset serving on this isolated main stack remains unverified; the static host build itself succeeded.
+
+
+## Remaining state-hop optimization and safety decision
+Runtime attribution found key gate, credential selection and cooldown bookkeeping around 0.2-0.4 ms at c64. Credential selection caching was rejected: selection advances round-robin and observes fresh cooldown/exclusion state, so even a short cache can reuse an already-rotated or newly unavailable credential. Success-path cooldown clear is now fire-and-forget for chat and video; a bounded keyed queue (max 1024 distinct connection/model keys) coalesces duplicates. Tests cover duplicate suppression, capacity, and recovery. This removes the awaited state write while keeping retained work bounded. The fresh after grid above predates this last queue commit; a new build/measurement is in progress.
+
+
+## Bounded cooldown-clear queue after grid (commit a6840f4)
+Raw cells: /root/nr-bench/results/*after-queue/summary.txt and raw/*.json (see external capture log). The valid medians were c=8 floor 315 rps / 25.376 ms, router 293 / 27.220 ms (+1.845 ms); c=64 floor 2516 / 25.378 ms, router 2390 / 26.617 ms (+1.239 ms). This run is materially noisier than the earlier grid: other OMO processes and browser workers were active, and the prior one-second load sampler ended before the run. It is not evidence of a queue regression or improvement. It confirms the queue is functional but the speed criterion remains unmet.
+
+
+## Sustained c128 load (2026-12-13)
+Raw oha JSON and 1 Hz load samples are under sustained-c128/. 60 second window against 25 ms mock, 128 connections: 296,856 completed HTTP 200 responses, zero non-2xx statuses, 4,949 rps; oha also reports 128 "aborted due to deadline" requests at the window boundary. Therefore the strict criterion is INCONCLUSIVE / not PASS, because the scheduled window terminated in-flight requests. A repeat with a grace interval or fixed request count is required before claiming 100% completed responses.

@@ -34,3 +34,7 @@ A second valid NullRouter-only after grid is in after-worktree/main-after-worktr
 
 ## Fresh main measurements (after evidence commit 40417d9)
 Raw results: main-after-worktree/raw/*.json and summary.txt in this evidence tree. On freshly pushed main commit 88dd581, with mock restarted at 1024 workers per cell: c=8 floor p50 25.369 ms / 315 rps; router p50 27.208 ms / 293 rps (+1.840 ms). c=64 floor p50 25.364 ms / 2521 rps; router p50 26.408 ms / 2407 rps (+1.044 ms). Compared with competitor same-day run on the same host, this current main still beats 9router and LiteLLM substantially at c=64, but is behind Bifrost/AISix by added p50 and throughput. The previous after run from commit 5d208e2 was more favorable; the fresh run shows the result is host-sensitive. No 5k-RPS reliability claim is yet proven.
+
+
+## Cooldown-clear queue follow-up
+Commit a6840f4 bounds and coalesces deferred clear-error writes. The after-queue c=8/c=64 values and noisy-run caveat are in README.md and the captured raw cells; no performance win is claimed from this run. Credential-selection caching remains deliberately unimplemented because it would reuse stateful round-robin/cooldown decisions.
