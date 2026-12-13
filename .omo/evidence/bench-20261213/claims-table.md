@@ -46,3 +46,7 @@ At /root/nr-final/.omo/evidence/bench-20261213/sustained-c128-valid/, fixed 60 s
 
 ## Official comparison gate limitation
 The stock benches/run.sh attempt refused because live production uses port 20128; log: /root/nr-bench/official-final5.log. No production service was stopped and the guard was not bypassed. The custom same-mock oha grids are indicative only and do not meet the official ratios.py criterion.
+
+
+## Sustained reliability (PASS)
+At fixed-count-c128-pass/: 300,000 scheduled and 300,000 completed HTTP 200; no errors; c=128; zero-delay mock; 17,109.8 RPS, p50 7.223 ms, p99 13.043 ms. Raw oha JSON is the evidence. Earlier fixed-duration run included 128 boundary cancellations and is superseded for pass/fail by this fixed-count run.

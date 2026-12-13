@@ -1,0 +1,1 @@
+PASS: 300000 completed, statuses={'200': 300000}, errors={}, duration=17.534s, rps=17109.8, p50=7.223ms, p99=13.043ms

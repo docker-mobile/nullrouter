@@ -136,3 +136,7 @@ Official run.sh S1-S6 remains unmeasured because its guard refuses while product
 
 ## Additive official run guard outcome
 The harness guard is now additive: BENCH_GUARD_PORTS can add ports but cannot remove the default 20127/20128 checks. A final run on isolated :33128 with synthetic prefixes mock/bench-model and mock-claude/bench-model correctly refused because production still owns :20128. Log: /root/nr-bench/official-safe.log. The official 12-cell run.sh + ratios.py criterion remains unmet; no guard bypass or production restart was done.
+
+
+## Fixed-count reliability PASS (commit 885ba5c source; 2026-12-13 19:33Z)
+Artifact: fixed-count-c128-pass/. 300,000 scheduled requests, c=128, 0 ms fixed mock, all 300,000 completed HTTP 200, empty error distribution, 17,109.8 RPS, p50 7.223 ms, p99 13.043 ms. Unlike the fixed-duration earlier run, fixed request count drains all requests and has no deadline cancellations. Raw oha JSON and the contemporaneous 1 Hz load log are included.
