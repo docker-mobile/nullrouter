@@ -26,3 +26,7 @@ Every number under "measured here" comes from raw oha JSON retained beside this 
 
 ## After merged change (raw artifact)
 After grid: [0m.omo/evidence/bench-20261213/after-worktree/table.md and raw/*.json. NullRouter c=8: 294 rps, p50 27.09 ms (+1.76 over floor); c=64: 2429 rps, p50 26.18 ms (+0.85). Compared with the before grid at the same concurrency, c=8 improved by 0.19 ms p50; c=64 regressed by 0.08 ms p50 and 19 rps. This does not meet the no-regression criterion. The after grid includes only NullRouter and the mock control; competitor rows refer to the same-day comparative grid earlier in this file's companion artifact. Do not claim a fresh after-grid victory over competitors.
+
+
+## Fresh pushed-main rerun (commit 88dd581)
+A second valid NullRouter-only after grid is in after-worktree/main-after-worktree/raw/*.json. At c=8: 293 rps, p50 27.208 ms, +1.840 ms over floor. At c=64: 2407 rps, p50 26.408 ms, +1.044 ms over floor. This is noisier/slower than the first post-merge sample; concurrent host load is recorded in README.md. It does not pass the target-vs-AISix/Bifrost overhead criterion. Do not present the earlier more favorable after numbers alone.

@@ -74,3 +74,14 @@ Raw cells: after-worktree/table.md and after-worktree/raw/*.json. These are vali
 | 64 | +0.77 ms | +0.85 ms | +0.08 ms | 2448 | 2429 | -0.8% |
 
 Conclusion: the merged changes modestly improved c=8, but did not meet the c=64 no-regression criterion. The isolated executor CPU microbench improved, but end-to-end goals were not met because live admission/state calls dominate. Do not claim a general end-to-end speed win beyond this c=8 mock cell. The after grid includes NullRouter and floor only, not a fresh competitor re-run.
+
+
+## Fresh pushed-main after grid (release commit 88dd581)
+Raw per-trial JSON and summary: main-after-worktree/ and /root/nr-bench/results/20261213T173118Z-after-main/. Runner restarts the mock before every cell with 1024 workers, validates only 2xx completions, allows at most c deadline aborts, retains raw oha JSON.
+
+| c | floor p50/p99 ms | NullRouter p50/p99 ms | added p50/p99 ms | rps | floor rps |
+|---|---|---|---|---:|---:|
+| 8 | 25.369 / 25.525 | 27.208 / 28.726 | +1.840 / +3.201 | 293 | 315 |
+| 64 | 25.364 / 26.059 | 26.408 / 29.241 | +1.044 / +3.182 | 2407 | 2521 |
+
+This fresh run is worse than the earlier worktree after grid (c=8 added p50 +1.76 ms, c=64 +0.85 ms). The host load log at the c64 cell shows load average ~1.07/2.09/3.95 with unrelated Opencode / omo processes. Therefore do not treat the 0.2 ms delta as a reliable code regression or a performance win. The targeted comparison remains inconclusive and target (+0.51 ms c64) is not met. No cross-competitor after grid was run; the same-day comparative table remains the 2026-12-13 table in claims-table.md.
