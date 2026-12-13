@@ -14,7 +14,7 @@ Every local figure below comes from raw oha JSON. Vendor figures are documented 
 
 ## Artifacts
 - Comparative c8/c64 raw runs: evidence README plus after-worktree, main-after-worktree and after-queue directories.
-- Valid sustained fixed-count run: sustained-c128-valid/raw.json and verdict.txt (300,000/300,000 HTTP 200, 17,109.8 RPS, 0 errors). This is a zero-failure throughput check, not a 5k-RPS proof.
+- Valid sustained fixed-count run: sustained-c128-valid/raw.json and verdict.txt (300,000/300,000 HTTP 200, 17,109.8 RPS, 0 errors). This is a zero-delay synthetic throughput probe, not an operating-latency or 5k-RPS proof.
 - Footprint: resources directory has idle/loaded benches/resources.sh reports.
 - Fault injection: fault-injection directory has explicit 502 injector, gateway fallback 200 and terminal no-fallback 502.
 - Official benches/run.sh was refused because production holds :20128; refusal log is official-final5.log. No guard was bypassed.
@@ -22,5 +22,5 @@ Every local figure below comes from raw oha JSON. Vendor figures are documented 
 ## Supported conclusions
 - The measured c64 synthetic-mock grid showed NullRouter ahead of 9router and LiteLLM and near Bifrost/AISix. Fresh main rerun was noisier and had higher added p50; do not claim current non-regression versus Bifrost/AISix.
 - Captured pass evidence exists for 300k completed 2xx requests and for fallback after an explicit upstream 502.
-- No latency claim is made against OmniRoute or Envoy Gateway.
+- The official S1-S6 run.sh/ratios.py comparison remains pending: production owns port 20128, and no maintenance window or isolated host was authorized. The harness guard was not bypassed. No latency claim is made against OmniRoute or Envoy Gateway.
 - The 18/18 full verify gate passed on isolated main; command log: /root/nr-bench/verify-main-final7.log.
