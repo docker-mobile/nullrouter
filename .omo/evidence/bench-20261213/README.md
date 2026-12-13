@@ -107,7 +107,7 @@ Raw oha JSON and 1 Hz load samples are under sustained-c128/. 60 second window a
 
 
 ## Valid sustained load and loaded footprint (2026-12-13 18:27Z)
-Raw oha JSON and verdict: sustained-c128-valid/raw.json and verdict.txt. A 60s fixed-duration load with c=128 against the 0ms mock completed 992,452 requests, all HTTP 200, zero non-2xx responses, 16,541 RPS, p50 7.42 ms, p99 13.28 ms. Oha reports 128 in-flight requests aborted at the exact deadline; all completed requests were 200. This is PASS for the requested zero-failure completed-response sustained criterion; deadline cancellations are disclosed.
+Raw oha JSON and verdict: sustained-c128-valid/raw.json and verdict.txt. A 60s fixed-duration load with c=128 against the 0ms mock completed 992,452 requests, all HTTP 200, zero non-2xx responses, 16,541 RPS, p50 7.42 ms, p99 13.28 ms. Oha reports 128 in-flight requests aborted at the exact deadline; all completed requests were 200. This is a zero-delay synthetic throughput probe only, not proof of the requested 5k-RPS operating-load criterion; the 128 deadline cancellations are disclosed.
 
 Loaded process tree (8 services): steady RSS median 137.9 MiB, summed peak 138.7 MiB, 306.36 CPU-seconds over 50s while load was applied. Idle sample: 113.3 MiB, 0.09 CPU-s over 5s. CPU/request: 306.36s / 992.452k requests = 0.309 CPU-s per 1000 requests. Raw resource report is beside sustained-c128-valid.
 
@@ -138,7 +138,7 @@ Official run.sh S1-S6 remains unmeasured because its guard refuses while product
 The harness guard is now additive: BENCH_GUARD_PORTS can add ports but cannot remove the default 20127/20128 checks. A final run on isolated :33128 with synthetic prefixes mock/bench-model and mock-claude/bench-model correctly refused because production still owns :20128. Log: /root/nr-bench/official-safe.log. The official 12-cell run.sh + ratios.py criterion remains unmet; no guard bypass or production restart was done.
 
 
-## Fixed-count reliability PASS (commit 885ba5c source; 2026-12-13 19:33Z)
+## Fixed-count zero-delay throughput probe (commit 885ba5c source; 2026-12-13 19:33Z)
 Artifact: fixed-count-c128-pass/. 300,000 scheduled requests, c=128, 0 ms fixed mock, all 300,000 completed HTTP 200, empty error distribution, 17,109.8 RPS, p50 7.223 ms, p99 13.043 ms. Unlike the fixed-duration earlier run, fixed request count drains all requests and has no deadline cancellations. Raw oha JSON and the contemporaneous 1 Hz load log are included.
 
 
