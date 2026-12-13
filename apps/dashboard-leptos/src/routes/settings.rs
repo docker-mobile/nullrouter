@@ -29,8 +29,14 @@ use crate::ui::{
     Icon, IconName, Input, PageBody, PageHeader, Panel, Select, Separator, Switch,
 };
 
+#[path = "../ui/applied_configuration.rs"]
+mod applied_configuration;
+
+use self::applied_configuration::applied_configuration_card;
+
 /// The id of each section's card wrapper, in page order. The ids are machine-consumed --
 /// QA tooling targets one section by id -- and the render test keeps them distinct.
+const APPLIED_CONFIGURATION_SECTION: &str = "settings-applied-configuration";
 const SECURITY_SECTION: &str = "settings-security";
 const ACCESS_SECTION: &str = "settings-access";
 const TOKEN_SAVER_SECTION: &str = "settings-token-saver";
@@ -40,7 +46,8 @@ const RATE_LIMIT_SECTION: &str = "settings-rate-limit";
 const EXECUTION_SECTION: &str = "settings-execution";
 
 /// Every section the page renders.
-const SECTIONS: [&str; 7] = [
+const SECTIONS: [&str; 8] = [
+    APPLIED_CONFIGURATION_SECTION,
     SECURITY_SECTION,
     ACCESS_SECTION,
     TOKEN_SAVER_SECTION,
@@ -220,6 +227,13 @@ pub fn Settings() -> impl IntoView {
                 on_retry=Callback::new(move |()| reload())
                 children=move |data: SettingsView| {
                     view! {
+                        <section id=APPLIED_CONFIGURATION_SECTION class="mb-4">
+                            {applied_configuration_card(
+                                data.require_api_key,
+                                data.outbound_proxy_enabled,
+                                data.pxpipe_enabled,
+                            )}
+                        </section>
                         <div class="grid gap-4 xl:grid-cols-2">
                             <div class="space-y-4">
                                 <section id=SECURITY_SECTION>
@@ -1574,10 +1588,10 @@ mod tests {
     use crate::api::encode;
 
     #[test]
-    fn the_page_renders_four_distinct_sections() {
+    fn the_settings_sections_have_distinct_ids() {
         // Each section carries its own card and its own id; a duplicate or a stray count
         // would make two sections indistinguishable to the QA tooling that targets them.
-        assert_eq!(SECTIONS.len(), 7);
+        assert_eq!(SECTIONS.len(), 8);
         let unique: std::collections::BTreeSet<&str> = SECTIONS.into_iter().collect();
         assert_eq!(unique.len(), SECTIONS.len());
     }
