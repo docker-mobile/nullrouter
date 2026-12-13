@@ -140,3 +140,7 @@ The harness guard is now additive: BENCH_GUARD_PORTS can add ports but cannot re
 
 ## Fixed-count reliability PASS (commit 885ba5c source; 2026-12-13 19:33Z)
 Artifact: fixed-count-c128-pass/. 300,000 scheduled requests, c=128, 0 ms fixed mock, all 300,000 completed HTTP 200, empty error distribution, 17,109.8 RPS, p50 7.223 ms, p99 13.043 ms. Unlike the fixed-duration earlier run, fixed request count drains all requests and has no deadline cancellations. Raw oha JSON and the contemporaneous 1 Hz load log are included.
+
+
+## Fault-injection through-edge verification (33128, synthetic scratch state)
+A private HTTP fault provider on :8399 returned 502 for the first target; the second compatible provider on :8099 returned the fixed mock response. POST /v1/chat/completions with model fault-test through the gateway returned HTTP 200 and the fallback response. Then the second mock was stopped and the same request returned HTTP 502 with the provider connection error. This verifies retry/fallback and upstream failure status through the real gateway/runtime surface. Scratch provider/combination definitions and the ephemeral state file were under /root/nr-bench/final-run only. Raw request bodies and status responses: /root/nr-bench/fault-provider.py plus this record; both outputs are in the session transcript. The fault process and benchmark stack are stopped during cleanup.
