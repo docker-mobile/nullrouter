@@ -144,3 +144,7 @@ Artifact: fixed-count-c128-pass/. 300,000 scheduled requests, c=128, 0 ms fixed 
 
 ## Fault-injection through-edge verification (33128, synthetic scratch state)
 A private provider on :8399 explicitly returned JSON HTTP 502 on /v1/chat/completions; its direct response was captured in fault-injection/ and its request log confirms the gateway request reached it. The gateway then fell back to the scratch OpenAI-compatible mock on :8099 and returned HTTP 200 with the fixed completion body. This verifies retry/fallback from a real upstream 502 through the gateway. The no-fallback case was not independently verified; an earlier attempt had the fallback mock stopped and only returned 502 from the first target. Scratch state and credentials were synthetic and confined to /root/nr-bench/final-run.
+
+
+## Final pushed-main full verify (commit 872d5bd, run 2026-12-13T19:55Z)
+Full scripts/verify.sh passed 18/18 on disposable base :35128; run dir `/root/nr-final/.dev-logs/verify/20261213T195559Z`, console summary `/root/nr-bench/verify-final-pushed.log`. All asset probes hit the dashboard host at BASE+2. Production :20128 was not altered.
