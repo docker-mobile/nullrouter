@@ -114,3 +114,7 @@ Loaded process tree (8 services): steady RSS median 137.9 MiB, summed peak 138.7
 
 ## Official benches/run.sh comparison gate outcome
 Attempted on the isolated main stack at :33128. The stock run.sh guard refused all trials because the live production gateway listens on :20128 ("port 20128 is also listening"). The guard's purpose is to prevent simultaneous routers on one CPU. I did not stop or bypass production. Therefore the captured custom oha mock-floor grids do not satisfy the official 12-cell run.sh + ratios.py criterion; official comparative baseline/after remains not obtained. The refusal is retained at /root/nr-bench/official-final5.log.
+
+
+## Official run.sh attempt after derived-port support
+The current branch supports NULLROUTER_BASE_PORT in benches/serve.sh and resources.sh, with overflow validation. Attempting the official run.sh against the isolated :33128 stack still refused because :20128, the production gateway, was simultaneously listening. That refusal is correct by design: two routers on one CPU would contaminate latency. I left production untouched. Exact log: /root/nr-bench/official-derived.log. The full official 12-cell before/after ratio gate therefore remains an acknowledged evidence gap; custom oha cells are retained separately and are not passed off as official run.sh output.
