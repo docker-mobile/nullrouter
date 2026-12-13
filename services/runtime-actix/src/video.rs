@@ -515,7 +515,7 @@ impl Runtime {
             started,
             error: None,
         });
-        self.clear_video_error(credentials, target).await;
+        self.clear_video_error(credentials, target);
 
         let status_code = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
         // The upstream JSON passes through untouched: `request_id`, `status`, and

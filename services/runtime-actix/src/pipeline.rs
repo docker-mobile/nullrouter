@@ -550,17 +550,18 @@ impl Runtime {
     }
 
     /// Clear a prior cooldown after a video call succeeds.
-    pub(crate) async fn clear_video_error(
-        &self,
-        credentials: &Credentials,
-        target: &model::ModelTarget,
-    ) {
-        self.state
-            .clear_error(
-                &credentials.connection_id,
-                (!target.model.is_empty()).then_some(target.model.as_str()),
-            )
-            .await;
+    pub(crate) fn clear_video_error(&self, credentials: &Credentials, target: &model::ModelTarget) {
+        let state_client = self.state.clone();
+        let connection_id = credentials.connection_id.clone();
+        let cleared_model = target.model.clone();
+        tokio::spawn(async move {
+            state_client
+                .clear_error(
+                    &connection_id,
+                    (!cleared_model.is_empty()).then_some(cleared_model.as_str()),
+                )
+                .await;
+        });
     }
 
     /// [`Self::fail`], reachable from the video module.
