@@ -1,4 +1,4 @@
-# Measured grid (2026-12-13, shared checkout binaries built 2026-12-05)
+# Measured grid (2026-12-13, merged branch binaries built 2026-12-13 from 5d208e2)
 
 Mock: mock-provider --sleep-ms 25 --workers 1024, restarted before every cell. oha -z 15s, 5 s warmup, 3 trials, 2xx-only cells, deadline aborts counted separately.
 

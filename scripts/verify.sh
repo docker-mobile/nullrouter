@@ -34,16 +34,16 @@ run_check() {
     fi
 }
 
-run_check fmt 'cd /root/nullrouter && cargo fmt --all -- --check'
-run_check pricing_check 'cd /root/nullrouter && python3 tools/modelsdev-pricing.py --check'
-run_check wasm_check 'cd /root/nullrouter && cargo check -p nullrouter-dashboard-wasm --target wasm32-unknown-unknown'
-run_check native_build 'cd /root/nullrouter && cargo build --workspace --exclude nullrouter-dashboard-wasm'
-run_check native_tests 'cd /root/nullrouter && cargo test --workspace --exclude nullrouter-dashboard-wasm'
-run_check clippy_all 'cd /root/nullrouter && cargo clippy --workspace --exclude nullrouter-dashboard-wasm --all-targets'
-run_check dashboard_tests 'cd /root/nullrouter && cargo test -p nullrouter-dashboard-wasm'
-run_check css_build 'cd /root/nullrouter/apps/dashboard-leptos && npm run css'
-run_check css_contract 'cd /root/nullrouter && cargo test -p nullrouter-dashboard-host --test css_contract'
-run_check wasm_bundle 'cd /root/nullrouter && cargo build -p nullrouter-dashboard-wasm --lib --target wasm32-unknown-unknown --release && tmp=$(mktemp -d services/dashboard-actix/static/.pkg-tmp.XXXXXX) && wasm-bindgen --target web --out-dir "$tmp" --out-name dashboard_leptos target/wasm32-unknown-unknown/release/nullrouter_dashboard_wasm.wasm && rm -rf services/dashboard-actix/static/pkg.old && mv services/dashboard-actix/static/pkg services/dashboard-actix/static/pkg.old && mv "$tmp" services/dashboard-actix/static/pkg && rm -rf services/dashboard-actix/static/pkg.old'
+run_check fmt "cd '$ROOT' && cargo fmt --all -- --check"
+run_check pricing_check "cd '$ROOT' && python3 tools/modelsdev-pricing.py --check"
+run_check wasm_check "cd '$ROOT' && cargo check -p nullrouter-dashboard-wasm --target wasm32-unknown-unknown"
+run_check native_build "cd '$ROOT' && cargo build --workspace --exclude nullrouter-dashboard-wasm"
+run_check native_tests "cd '$ROOT' && cargo test --workspace --exclude nullrouter-dashboard-wasm"
+run_check clippy_all "cd '$ROOT' && cargo clippy --workspace --exclude nullrouter-dashboard-wasm --all-targets"
+run_check dashboard_tests "cd '$ROOT' && cargo test -p nullrouter-dashboard-wasm"
+run_check css_build "cd '$ROOT/apps/dashboard-leptos' && npm run css"
+run_check css_contract "cd '$ROOT' && cargo test -p nullrouter-dashboard-host --test css_contract"
+run_check wasm_bundle "cd '$ROOT' && cargo build -p nullrouter-dashboard-wasm --lib --target wasm32-unknown-unknown --release && tmp=\$(mktemp -d services/dashboard-actix/static/.pkg-tmp.XXXXXX) && wasm-bindgen --target web --out-dir \"\$tmp\" --out-name dashboard_leptos target/wasm32-unknown-unknown/release/nullrouter_dashboard_wasm.wasm && rm -rf services/dashboard-actix/static/pkg.old && if [[ -d services/dashboard-actix/static/pkg ]]; then mv services/dashboard-actix/static/pkg services/dashboard-actix/static/pkg.old; fi && mv \"\$tmp\" services/dashboard-actix/static/pkg && rm -rf services/dashboard-actix/static/pkg.old"
 
 BASE="${NULLROUTER_BASE_PORT:-20128}"
 STATE=$((BASE + 6))

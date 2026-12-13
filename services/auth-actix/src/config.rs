@@ -395,6 +395,26 @@ fn state_addr(get: impl Fn(&str) -> Option<String>) -> String {
         })
 }
 
+fn env_u32(name: &'static str, default: u32) -> Result<u32, AuthConfigError> {
+    match env::var(name) {
+        Ok(value) => value
+            .parse::<u32>()
+            .map_err(|_| AuthConfigError::InvalidEnvironment(name)),
+        Err(env::VarError::NotPresent) => Ok(default),
+        Err(env::VarError::NotUnicode(_)) => Err(AuthConfigError::InvalidEnvironment(name)),
+    }
+}
+
+fn env_usize(name: &'static str, default: usize) -> Result<usize, AuthConfigError> {
+    match env::var(name) {
+        Ok(value) => value
+            .parse::<usize>()
+            .map_err(|_| AuthConfigError::InvalidEnvironment(name)),
+        Err(env::VarError::NotPresent) => Ok(default),
+        Err(env::VarError::NotUnicode(_)) => Err(AuthConfigError::InvalidEnvironment(name)),
+    }
+}
+
 #[cfg(test)]
 mod state_endpoint_tests {
     use super::state_addr;
@@ -480,25 +500,5 @@ mod state_endpoint_tests {
                 }
             );
         }
-    }
-}
-
-fn env_u32(name: &'static str, default: u32) -> Result<u32, AuthConfigError> {
-    match env::var(name) {
-        Ok(value) => value
-            .parse::<u32>()
-            .map_err(|_| AuthConfigError::InvalidEnvironment(name)),
-        Err(env::VarError::NotPresent) => Ok(default),
-        Err(env::VarError::NotUnicode(_)) => Err(AuthConfigError::InvalidEnvironment(name)),
-    }
-}
-
-fn env_usize(name: &'static str, default: usize) -> Result<usize, AuthConfigError> {
-    match env::var(name) {
-        Ok(value) => value
-            .parse::<usize>()
-            .map_err(|_| AuthConfigError::InvalidEnvironment(name)),
-        Err(env::VarError::NotPresent) => Ok(default),
-        Err(env::VarError::NotUnicode(_)) => Err(AuthConfigError::InvalidEnvironment(name)),
     }
 }
