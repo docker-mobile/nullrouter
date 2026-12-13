@@ -66,6 +66,22 @@ done
 [[ -n "$LABEL" ]]       || { echo "--label is required (nullrouter | baseline)" >&2; exit 2; }
 [[ -n "$ROUTER_PORT" ]] || { echo "--router-port is required" >&2; exit 2; }
 
+BODY_DIR="$(mktemp -d)"
+MOCK_PID=""
+cleanup() {
+  if [[ -n "$MOCK_PID" ]]; then
+    kill "$MOCK_PID" 2>/dev/null || true
+    local waited=0
+    while timeout 1 bash -c "</dev/tcp/127.0.0.1/$MOCK_PORT" 2>/dev/null; do
+      waited=$((waited + 1))
+      [[ $waited -gt 50 ]] && break
+      sleep 0.1
+    done
+  fi
+  rm -rf "$BODY_DIR"
+}
+trap cleanup EXIT
+
 LOAD_TOOL="${LOAD_TOOL:-oha}"
 command -v "$LOAD_TOOL" >/dev/null || {
   echo "$LOAD_TOOL not found. Install oha, or set LOAD_TOOL=wrk." >&2
@@ -152,7 +168,7 @@ start_mock() {
   return 1
 }
 stop_mock() {
-  [[ -n "${MOCK_PID:-}" ]] && kill "$MOCK_PID" 2>/dev/null
+  if [[ -n "${MOCK_PID:-}" ]]; then kill "$MOCK_PID" 2>/dev/null || true; fi
   # Wait for the port to be released, so the next cell's bind does not race this kill.
   local waited=0
   while [[ -n "${MOCK_PID:-}" ]] && timeout 1 bash -c "</dev/tcp/127.0.0.1/$MOCK_PORT" 2>/dev/null; do
@@ -163,12 +179,8 @@ stop_mock() {
   MOCK_PID=""
   return 0
 }
-trap stop_mock EXIT
 
 # ── request bodies ───────────────────────────────────────────────────────────
-BODY_DIR="$(mktemp -d)"
-trap 'stop_mock; rm -rf "$BODY_DIR"' EXIT
-
 # `"stream": false` is explicit, and must stay explicit. the baseline reads an *absent* stream
 # field as streaming (`body.stream !== false` in open-sse/handlers/chatCore.js), so a body
 # that merely omits it makes the baseline return SSE while nullrouter returns JSON -- different
