@@ -82,7 +82,8 @@ RESULT="$OUT_DIR/$RUN_ID.txt"
 # is here rather than in the protocol notes because a forgotten teardown is invisible in
 # the results -- it just makes both sides look slower.
 listening() { timeout 1 bash -c "</dev/tcp/127.0.0.1/$1" 2>/dev/null; }
-for other in 20128 20127; do
+GUARD_PORTS="${BENCH_GUARD_PORTS:-20128 20127}"
+for other in $GUARD_PORTS; do
   [[ "$other" == "$ROUTER_PORT" ]] && continue
   if listening "$other"; then
     echo "port $other is also listening: another router is up while measuring :$ROUTER_PORT." >&2

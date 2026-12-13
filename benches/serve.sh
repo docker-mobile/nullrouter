@@ -5,7 +5,7 @@
 # and so the teardown actually kills all eight services — a leftover runtime holding :20132
 # makes the next run measure the previous build.
 #
-#   benches/serve.sh up     # start, wait for health, print the gateway port
+#   NULLROUTER_BASE_PORT=31128 benches/serve.sh up
 #   benches/serve.sh down   # stop everything
 #   benches/serve.sh status
 #
@@ -18,17 +18,22 @@ BIN="$ROOT/target/release"
 RUN="${NULLROUTER_BENCH_RUN:-/tmp/nullrouter-bench}"
 STATE_FILE="$RUN/state.json"
 LOG_DIR="$RUN/logs"
+BASE_PORT="${NULLROUTER_BASE_PORT:-20128}"
+if ! [[ "$BASE_PORT" =~ ^[0-9]+$ ]] || (( BASE_PORT < 1 || BASE_PORT > 65528 )); then
+  echo "NULLROUTER_BASE_PORT must be in 1..65528 so the eight service ports are valid" >&2
+  exit 2
+fi
 
 # state must be first: runtime and api read credentials from it.
 SERVICES=(
-  "nullrouter-state:20134"
-  "nullrouter-runtime:20132"
-  "nullrouter-api:20129"
-  "nullrouter-events:20133"
-  "nullrouter-catalog:20131"
-  "nullrouter-auth:20135"
-  "nullrouter-dashboard-host:20130"
-  "nullrouter-gateway:20128"
+  "nullrouter-state:${NULLROUTER_STATE_PORT:-$((BASE_PORT + 6))}"
+  "nullrouter-runtime:$((BASE_PORT + 4))"
+  "nullrouter-api:$((BASE_PORT + 1))"
+  "nullrouter-events:$((BASE_PORT + 5))"
+  "nullrouter-catalog:$((BASE_PORT + 3))"
+  "nullrouter-auth:$((BASE_PORT + 7))"
+  "nullrouter-dashboard-host:$((BASE_PORT + 2))"
+  "nullrouter-gateway:$BASE_PORT"
 )
 
 mkdir -p "$RUN" "$LOG_DIR"
@@ -65,9 +70,9 @@ up() {
     # `requireApiKey` setting has to be turned on in state too, or the runtime does not
     # enforce it at the last hop -- benches/configure.sh does that.
     if [[ "$name" == "nullrouter-state" ]]; then
-      NULLROUTER_STATE_FILE="$STATE_FILE" "$BIN/$name" > "$LOG_DIR/$name.log" 2>&1 &
+      NULLROUTER_STATE_FILE="$STATE_FILE" NULLROUTER_STATE_ADDR="127.0.0.1:$((BASE_PORT + 6))" "$BIN/$name" > "$LOG_DIR/$name.log" 2>&1 &
     else
-      NULLROUTER_REQUIRE_API_KEY=true "$BIN/$name" > "$LOG_DIR/$name.log" 2>&1 &
+      NULLROUTER_BASE_PORT="$BASE_PORT" NULLROUTER_STATE_ADDR="127.0.0.1:$((BASE_PORT + 6))" NULLROUTER_REQUIRE_API_KEY=true "$BIN/$name" > "$LOG_DIR/$name.log" 2>&1 &
     fi
     echo $! > "$(pidfile "$name")"
 
@@ -88,7 +93,7 @@ up() {
   done
 
   echo
-  echo "gateway: http://127.0.0.1:20128"
+  echo "gateway: http://127.0.0.1:$BASE_PORT"
   echo "state:   $STATE_FILE"
   echo "logs:    $LOG_DIR"
 }

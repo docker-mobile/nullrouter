@@ -25,6 +25,11 @@ PORTS=""
 SECONDS_TO_SAMPLE=30
 INTERVAL=0.1
 OUT_DIR="benches/results"
+BASE_PORT="${NULLROUTER_BASE_PORT:-20128}"
+if ! [[ "$BASE_PORT" =~ ^[0-9]+$ ]] || (( BASE_PORT < 1 || BASE_PORT > 65528 )); then
+  echo "NULLROUTER_BASE_PORT must be in 1..65528 so the eight service ports are valid" >&2
+  exit 2
+fi
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -39,7 +44,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$LABEL" ]] || { echo "--label is required" >&2; exit 2; }
-[[ -n "$PORTS" ]] || { echo "--ports is required (comma-separated)" >&2; exit 2; }
+if [[ -z "$PORTS" ]]; then
+  PORTS="$BASE_PORT,$((BASE_PORT + 1)),$((BASE_PORT + 2)),$((BASE_PORT + 3)),$((BASE_PORT + 4)),$((BASE_PORT + 5)),$((BASE_PORT + 6)),$((BASE_PORT + 7))"
+fi
 
 mkdir -p "$OUT_DIR"
 RESULT="$OUT_DIR/$(date -u +%Y%m%dT%H%M%SZ)-$LABEL-resources.txt"
