@@ -1,0 +1,14 @@
+==> Runtime directory: /tmp/nullrouter.368091
+==> State file: /root/nr-bench/final-run/state2.json
+==> Gateway: 127.0.0.1:33128
+==> Starting state on 127.0.0.1:33134
+==> Starting runtime on 127.0.0.1:33132
+==> Starting api on 127.0.0.1:33129
+==> Starting events on 127.0.0.1:33133
+==> Starting catalog on 127.0.0.1:33131
+==> Starting auth on 127.0.0.1:33135
+==> Starting dashboard-host on 127.0.0.1:33130
+==> Starting gateway on 127.0.0.1:33128
+==> All services started. Dashboard: http://localhost:33128/dashboard
+==> Press Ctrl-C to stop all services.
+2026-12-13T19:45:45.159625Z ERROR pingora_proxy: Fail to proxy: Downstream ConnectionClosed context: Peer: addr: 127.0.0.1:33132, scheme: HTTP cause:  context: Prematurely before response header is sent, status: 0, tries: 1, retry: false, POST /v1/chat/completions, Host: 127.0.0.1:33128

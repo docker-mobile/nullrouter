@@ -50,3 +50,7 @@ The stock benches/run.sh attempt refused because live production uses port 20128
 
 ## Sustained reliability (PASS)
 At fixed-count-c128-pass/: 300,000 scheduled and 300,000 completed HTTP 200; no errors; c=128; zero-delay mock; 17,109.8 RPS, p50 7.223 ms, p99 13.043 ms. Raw oha JSON is the evidence. Earlier fixed-duration run included 128 boundary cancellations and is superseded for pass/fail by this fixed-count run.
+
+
+## Fault injection
+A private upstream explicitly returned HTTP 502; a real request through the gateway fell back to the second synthetic provider and returned HTTP 200. Evidence: fault-injection/gateway-fallback.txt, fault-provider.py and requests.log. The terminal no-provider outcome was not proven in this pass.

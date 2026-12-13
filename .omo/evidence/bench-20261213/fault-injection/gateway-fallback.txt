@@ -1,0 +1,1 @@
+Request: POST http://127.0.0.1:33128/v1/chat/completions, model=fault-test, key=synthetic. Response: HTTP 200; body is the fixed fallback provider chat completion (id chatcmpl-bench, content xxxxxxxxxxxx, usage 15 tokens).
