@@ -45,19 +45,26 @@ struct Config {
     frames: usize,
     /// Characters of text per frame.
     frame_chars: usize,
-    /// Worker threads. Defaults to the machine's parallelism so the mock is not the
-    /// bottleneck at concurrency 8.
+    /// Worker threads. Sized well above any load tool concurrency plus whatever a router
+    /// pools upstream, because a keep-alive connection occupies a worker for its lifetime.
     workers: usize,
 }
 
+/// Smallest useful pool: 12 CPU workers capped a c=8 run at 12 / 25 ms and let one
+/// router's pooled connections starve the next router's cell.
+const MIN_WORKERS: usize = 64;
+/// Upper bound that still fits comfortably in a container's thread limit.
+const MAX_WORKERS: usize = 4096;
+
 impl Default for Config {
     fn default() -> Self {
+        let parallelism = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
         Self {
             port: 8_099,
             sleep: Duration::from_millis(25),
             frames: 200,
             frame_chars: 12,
-            workers: std::thread::available_parallelism().map_or(4, std::num::NonZero::get),
+            workers: (parallelism * 16).clamp(MIN_WORKERS, MAX_WORKERS),
         }
     }
 }
@@ -172,12 +179,13 @@ fn main() -> std::process::ExitCode {
     // A thread pool rather than a thread per connection, so thread-creation cost stays
     // out of the measurement.
     //
-    // With keep-alive a worker now holds its connection until the client closes, which
-    // makes the pool size a ceiling on concurrent connections rather than on concurrent
-    // requests. The ceiling has to exceed the load tool's concurrency plus whatever the
-    // router pools upstream, or requests queue behind a busy worker and the queueing is
-    // reported as router latency. `--workers` defaults to available parallelism (16 here)
-    // against a benchmark concurrency of 8; raise it if either side grows.
+    // With keep-alive a worker holds its connection until the client closes, which makes the
+    // pool size a ceiling on concurrent connections rather than on concurrent requests. The
+    // ceiling has to exceed the load tool's concurrency plus whatever the router pools
+    // upstream, or requests queue behind a busy worker and the queueing is reported as
+    // router latency. The default is 16 times the machine's parallelism (at least 64): at 12
+    // CPUs that was measured as a 12 / 25 ms = 480 rps ceiling, and a router's pooled
+    // connections then starved the next router's cell down to single-digit rps.
     let (sender, receiver) = std::sync::mpsc::channel::<TcpStream>();
     let receiver = Arc::new(std::sync::Mutex::new(receiver));
     for _ in 0..config.workers {
