@@ -17,6 +17,10 @@ use std::sync::LazyLock;
 
 use serde::Deserialize;
 
+use crate::format::Format;
+use crate::registry;
+use crate::services::{ServiceKind, supports_service};
+
 const CAPABILITIES_JSON: &str = include_str!("../data/capabilities.json");
 
 #[derive(Debug, Deserialize)]
@@ -37,6 +41,135 @@ static TABLE: LazyLock<CapabilitiesTable> = LazyLock::new(|| {
         by_provider_model: BTreeMap::new(),
     })
 });
+
+/// Operations checked independently of model modalities and token limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operation {
+    Chat,
+    Embeddings,
+    Images,
+    AudioTranscription,
+    AudioSpeech,
+    Responses,
+    Rerank,
+}
+
+impl Operation {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Embeddings => "embeddings",
+            Self::Images => "images",
+            Self::AudioTranscription => "audio-transcription",
+            Self::AudioSpeech => "audio-speech",
+            Self::Responses => "responses",
+            Self::Rerank => "rerank",
+        }
+    }
+}
+
+/// Why the registry did not confirm an operation for a provider/model pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OperationError {
+    /// The registry has no matching endpoint or the model's declaration excludes it.
+    Unsupported(Operation),
+    /// The provider or model is not in the registry; static metadata cannot confirm support.
+    Unverified(Operation),
+}
+
+impl std::fmt::Display for OperationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::Unsupported(operation) => write!(f, "{} is unsupported", operation.as_str()),
+            Self::Unverified(operation) => {
+                write!(f, "{} support is unverified", operation.as_str())
+            }
+        }
+    }
+}
+
+impl std::error::Error for OperationError {}
+
+/// Check the registry's support for an operation on a resolved provider and model id.
+///
+/// Chat uses the provider's conversational transport, including translated chat.
+/// Responses requires a native Responses transport or a declared Responses URL.
+/// Media and embedding operations require both the generated service endpoint
+/// and a matching model kind. The modality dump does not declare operations:
+/// accepting audio in chat, for example, does not imply a transcription endpoint.
+/// No rerank endpoint is declared in the generated registry data.
+///
+/// # Errors
+///
+/// Returns [`OperationError::Unsupported`] if a registered provider has no
+/// declared endpoint for the operation, or its model excludes the operation.
+/// Returns [`OperationError::Unverified`] for an unregistered provider or a model
+/// not listed for a provider that declares the endpoint. This includes dynamic
+/// compatible nodes, whose live capabilities cannot be inferred from their ids.
+pub fn check_operation(
+    provider: &str,
+    model: &str,
+    operation: Operation,
+) -> Result<(), OperationError> {
+    let provider = registry::resolve_provider_id(provider);
+    let unsupported = OperationError::Unsupported(operation);
+    let unverified = OperationError::Unverified(operation);
+    let entry = registry::entry(provider).ok_or(unverified)?;
+    let mut transports = entry
+        .transport
+        .iter()
+        .chain(entry.transports.iter().flatten());
+    let (kind, endpoint) = match operation {
+        Operation::Chat => (
+            "llm",
+            transports.next().is_some()
+                && entry
+                    .service_kinds
+                    .as_ref()
+                    .is_none_or(|kinds| kinds.iter().any(|kind| kind == "llm")),
+        ),
+        Operation::Responses => (
+            "llm",
+            transports.any(|transport| {
+                transport.format_or_default() == Format::OpenAiResponses.as_str()
+                    || transport.responses_url.is_some()
+            }),
+        ),
+        Operation::Embeddings => (
+            "embedding",
+            supports_service(provider, ServiceKind::Embedding),
+        ),
+        Operation::Images => (
+            "image",
+            supports_service(provider, ServiceKind::ImageGeneration),
+        ),
+        Operation::AudioTranscription => {
+            ("stt", supports_service(provider, ServiceKind::SpeechToText))
+        }
+        Operation::AudioSpeech => ("tts", supports_service(provider, ServiceKind::TextToSpeech)),
+        Operation::Rerank => return Err(unsupported),
+    };
+    if !endpoint {
+        return Err(unsupported);
+    }
+
+    let key = entry.models_key();
+    let (model, _) = crate::model::split_thinking_suffix(model);
+    let registered = registry::find_model(key, model)
+        .or_else(|| registry::find_model(key, crate::model::strip_free_suffix(model)))
+        .ok_or(unverified)?;
+    if registered.kind_or_default() != kind
+        || (operation == Operation::Responses
+            && !registered.supported_formats.is_empty()
+            && !registered
+                .supported_formats
+                .iter()
+                .any(|format| format == Format::OpenAiResponses.as_str()))
+    {
+        return Err(unsupported);
+    }
+    Ok(())
+}
 
 /// Provider-native thinking wire format.
 ///
@@ -629,8 +762,89 @@ pub fn thinking_levels(provider: &str, model: &str) -> Option<Vec<&'static str>>
 #[cfg(test)]
 mod tests {
     use super::{
-        CANONICAL_BY_MODEL, Capabilities, OVERRIDE_PROVIDERS, ThinkingFormat, for_model, max_output,
+        CANONICAL_BY_MODEL, Capabilities, OVERRIDE_PROVIDERS, Operation, OperationError,
+        ThinkingFormat, check_operation, for_model, max_output,
     };
+
+    #[test]
+    fn chat_support_does_not_confirm_audio_operations() {
+        use Operation::{AudioSpeech, AudioTranscription, Chat};
+
+        let model = "claude-sonnet-4-20250514";
+        assert_eq!(check_operation("anthropic", model, Chat), Ok(()));
+        for operation in [AudioTranscription, AudioSpeech] {
+            assert_eq!(
+                check_operation("anthropic", model, operation),
+                Err(OperationError::Unsupported(operation))
+            );
+        }
+    }
+
+    #[test]
+    fn compatible_node_with_unknown_model_has_no_verified_operations() {
+        use Operation::{
+            AudioSpeech, AudioTranscription, Chat, Embeddings, Images, Rerank, Responses,
+        };
+
+        for operation in [
+            Chat,
+            Embeddings,
+            Images,
+            AudioTranscription,
+            AudioSpeech,
+            Responses,
+            Rerank,
+        ] {
+            assert_eq!(
+                check_operation("openai-compatible-mine", "not-a-real-model", operation),
+                Err(OperationError::Unverified(operation))
+            );
+        }
+    }
+
+    #[test]
+    fn service_endpoints_only_confirm_models_of_the_matching_kind() {
+        use Operation::{AudioSpeech, AudioTranscription, Embeddings, Images};
+
+        for (operation, model) in [
+            (Embeddings, "text-embedding-3-small"),
+            (Images, "gpt-image-1"),
+            (AudioTranscription, "whisper-1"),
+            (AudioSpeech, "tts-1"),
+        ] {
+            assert_eq!(check_operation("openai", model, operation), Ok(()));
+            assert_eq!(
+                check_operation("openai", "gpt-4o", operation),
+                Err(OperationError::Unsupported(operation))
+            );
+        }
+    }
+
+    #[test]
+    fn native_responses_requires_a_registry_transport_declaration() {
+        let operation = Operation::Responses;
+        assert_eq!(
+            check_operation("opencode-go", "deepseek-v4-pro", operation),
+            Ok(())
+        );
+        assert_eq!(
+            check_operation("opencode-go", "glm-5.2", operation),
+            Err(OperationError::Unsupported(operation))
+        );
+        assert_eq!(
+            check_operation("anthropic", "claude-sonnet-4-20250514", operation),
+            Err(OperationError::Unsupported(operation))
+        );
+    }
+
+    #[test]
+    fn embeddings_do_not_imply_rerank() {
+        let operation = Operation::Rerank;
+        assert_eq!(
+            check_operation("openai", "text-embedding-3-small", operation),
+            Err(OperationError::Unsupported(operation))
+        );
+    }
 
     #[test]
     fn a_provider_with_no_row_falls_back_to_the_canonical_model_value() {
