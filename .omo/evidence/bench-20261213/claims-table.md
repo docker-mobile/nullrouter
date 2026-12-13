@@ -30,3 +30,7 @@ After grid: [0m.omo/evidence/bench-20261213/after-worktree/table.md and raw/*.j
 
 ## Fresh pushed-main rerun (commit 88dd581)
 A second valid NullRouter-only after grid is in after-worktree/main-after-worktree/raw/*.json. At c=8: 293 rps, p50 27.208 ms, +1.840 ms over floor. At c=64: 2407 rps, p50 26.408 ms, +1.044 ms over floor. This is noisier/slower than the first post-merge sample; concurrent host load is recorded in README.md. It does not pass the target-vs-AISix/Bifrost overhead criterion. Do not present the earlier more favorable after numbers alone.
+
+
+## Fresh main measurements (after evidence commit 40417d9)
+Raw results: main-after-worktree/raw/*.json and summary.txt in this evidence tree. On freshly pushed main commit 88dd581, with mock restarted at 1024 workers per cell: c=8 floor p50 25.369 ms / 315 rps; router p50 27.208 ms / 293 rps (+1.840 ms). c=64 floor p50 25.364 ms / 2521 rps; router p50 26.408 ms / 2407 rps (+1.044 ms). Compared with competitor same-day run on the same host, this current main still beats 9router and LiteLLM substantially at c=64, but is behind Bifrost/AISix by added p50 and throughput. The previous after run from commit 5d208e2 was more favorable; the fresh run shows the result is host-sensitive. No 5k-RPS reliability claim is yet proven.

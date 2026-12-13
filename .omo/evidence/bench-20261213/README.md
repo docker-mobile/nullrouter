@@ -85,3 +85,10 @@ Raw per-trial JSON and summary: main-after-worktree/ and /root/nr-bench/results/
 | 64 | 25.364 / 26.059 | 26.408 / 29.241 | +1.044 / +3.182 | 2407 | 2521 |
 
 This fresh run is worse than the earlier worktree after grid (c=8 added p50 +1.76 ms, c=64 +0.85 ms). The host load log at the c64 cell shows load average ~1.07/2.09/3.95 with unrelated Opencode / omo processes. Therefore do not treat the 0.2 ms delta as a reliable code regression or a performance win. The targeted comparison remains inconclusive and target (+0.51 ms c64) is not met. No cross-competitor after grid was run; the same-day comparative table remains the 2026-12-13 table in claims-table.md.
+
+
+Fresh run from pushed main 88dd581 (raw in main-after-worktree/): c=8 added p50 +1.840 ms; c=64 +1.044 ms, 2407/2521 rps. Other tenant load at the c64 run varied; see committed load samples. This confirms the targeted +0.51 ms (AISix) goal is not met.
+
+
+## Full verify gate (run /root/nr-work/.dev-logs/verify/20261213T171859Z)
+All source checks passed: format, pricing generated-data check, WASM check, native workspace build, 2,000+ native tests, workspace Clippy, 277 dashboard tests, CSS build, CSS contract, and WASM bundle generation. Gateway/state/models/dashboard HTML probes passed on isolated base 31128. Four static asset probes returned 404 because the worktree dashboard host binary used for the isolated stack was compiled from a different checkout's static root; the project verify script's WASM bundle step built assets in /root/nr-work, but its static host binds a compile-time CARGO_MANIFEST_DIR and there is no supported static-root override. I did not route asset requests through the live production host. A fresh dashboard-host build from /root/nr-final was attempted but could not bind its default 20130 because the production/dev host already owns that port; no live service was stopped. Thus static asset serving on this isolated main stack remains unverified; the static host build itself succeeded.
