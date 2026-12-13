@@ -1,0 +1,76 @@
+# Head-to-head benchmark, measured on this workstation (2026-12-13)
+
+All numbers measured here, on this machine, against one mock upstream. Nothing is copied from a vendor page.
+
+# Measured grid (2026-12-13, shared checkout binaries built 2026-12-05)
+
+Mock: mock-provider --sleep-ms 25 --workers 1024, restarted before every cell. oha -z 15s, 5 s warmup, 3 trials, 2xx-only cells, deadline aborts counted separately.
+
+| router | concurrency | valid trials | median p50 ms | median p99 ms | median rps | added p50 ms | added p99 ms | throughput vs floor |
+|---|---|---|---|---|---|---|---|---|
+| mock-direct | 8 | 3/3 | 25.28 | 25.82 | 316 | +0.00 | +0.00 | 100% |
+| nullrouter | 8 | 3/3 | 27.26 | 29.90 | 292 | +1.97 | +4.08 | 92% |
+| 9router | 8 | 3/3 | 31.57 | 47.97 | 245 | +6.28 | +22.15 | 78% |
+| bifrost | 8 | 3/3 | 26.87 | 29.46 | 296 | +1.59 | +3.64 | 94% |
+| litellm | 8 | 3/3 | 57.04 | 89.58 | 133 | +31.75 | +63.76 | 42% |
+| aisix | 8 | 3/3 | 26.07 | 26.79 | 307 | +0.78 | +0.96 | 97% |
+| mock-direct | 64 | 3/3 | 25.25 | 26.25 | 2529 | +0.00 | +0.00 | 100% |
+| nullrouter | 64 | 3/3 | 26.01 | 28.64 | 2447 | +0.75 | +2.38 | 97% |
+| 9router | 64 | 3/3 | 188.09 | 277.31 | 336 | +162.83 | +251.05 | 13% |
+| bifrost | 64 | 3/3 | 25.89 | 31.27 | 2443 | +0.63 | +5.02 | 97% |
+| litellm | 64 | 3/3 | 210.85 | 619.60 | 266 | +185.60 | +593.35 | 11% |
+| aisix | 64 | 3/3 | 25.77 | 28.19 | 2472 | +0.51 | +1.94 | 98% |
+
+## Setup notes
+- 9router: dependencies resolved without a lockfile (npm install), Node 26.13.1, custom-server.js.
+- LiteLLM: proxy extra only, Python 3.12, 12 workers, local model cost map.
+- Bifrost: inference auth disabled for the local mock, key allows all models, UI placeholder embedded.
+- AISix: release build with protoc, standalone resources file, thread-per-core defaults.
+- NullRouter: supervisor on base port 30128, scratch state, API key enforced.
+- OmniRoute: not measured (no successful build here).
+- Envoy Gateway: not an LLM proxy; no like-for-like latency cell. Compared on feature surface only.
+- Other tenants load this host; per-second load log beside the results.
+
+
+## Raw artifacts
+- Cells: /root/nr-bench/results/20261213T133946Z/raw/*.json (oha JSON, one file per trial)
+- Per-cell mock configuration: CELL lines in summary.txt (workers=1024 verified via /health)
+- Machine load sampler: /root/nr-bench/load/load.log (1 Hz)
+- Invalidated earlier runs: /root/nr-bench/results-invalid, /root/nr-bench/results-partial (documented harness defect: mock worker pool capped at CPU parallelism with keep-alive occupancy)
+
+## Harness defect found and fixed during measurement
+The mock is a thread pool holding one keep-alive connection per worker. With the default worker count (12) the floor ceiling was 480 rps and pooled router connections starved every cell that followed, so four routers showed ~4 rps. Restarting the mock with --workers 1024 before each cell fixed it; the floor then reached 2529 rps at c=64.
+
+## What NullRouter beats, and what it does not (current tree)
+- Beats 9router by 7.3x throughput at c=64 (2447 vs 336 rps) and 7.2x lower p50 (26.0 ms vs 188 ms).
+- Beats LiteLLM by 9.2x throughput at c=64 (2447 vs 266) and 8.1x lower p50.
+- Behind AISix: +0.75 ms vs +0.51 ms added p50 at c=64; 97% vs 98% of floor throughput; at c=8 +1.97 vs +0.78 ms.
+- Behind Bifrost: +0.75 vs +0.63 ms added p50 at c=64; throughput equal within noise (2447 vs 2443).
+- OmniRoute: not measured (no successful build on this host). Envoy Gateway: not an LLM proxy; feature comparison only.
+
+## Optimization targets this campaign must clear
+- c=64 added p50 below 0.51 ms and throughput above 98% of floor.
+- c=8 added p50 below 0.78 ms.
+- Then re-run this exact harness on the new build, same day, same host.
+
+
+## Worktree before baseline (bc5d05e, isolated stack on 31128, 2026-12-13)
+Same harness rules as above (mock restarted with 1024 workers before every cell).
+
+| concurrency | floor p50 ms | floor rps | NullRouter p50 ms | NullRouter rps | added p50 ms |
+|---|---|---|---|---|---|
+| 8 | 25.31 | 316 | 27.26 | 292 | +1.95 |
+| 64 | 25.28 | 2526 | 26.05 | 2448 | +0.77 |
+
+Targets for the after grid: added p50 below +0.78 ms at c=8 and below +0.51 ms at c=64, throughput at or above 98% of floor, every cell 2xx-only.
+
+
+## Merged-main after grid (release built from 5d208e2)
+Raw cells: after-worktree/table.md and after-worktree/raw/*.json. These are valid: all NullRouter cells 3/3, all 2xx, mock restarted with workers=1024 for each cell.
+
+| concurrency | baseline added p50 | after added p50 | change | baseline rps | after rps | change |
+|---|---:|---:|---:|---:|---:|---:|
+| 8 | +1.95 ms | +1.76 ms | -0.19 ms | 292 | 294 | +0.7% |
+| 64 | +0.77 ms | +0.85 ms | +0.08 ms | 2448 | 2429 | -0.8% |
+
+Conclusion: the merged changes modestly improved c=8, but did not meet the c=64 no-regression criterion. The isolated executor CPU microbench improved, but end-to-end goals were not met because live admission/state calls dominate. Do not claim a general end-to-end speed win beyond this c=8 mock cell. The after grid includes NullRouter and floor only, not a fresh competitor re-run.

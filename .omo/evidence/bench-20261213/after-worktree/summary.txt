@@ -1,0 +1,17 @@
+CELL mock-direct c=8 mock={"ok": true, "sleepMs": 25, "frames": 1, "frameChars": 12, "workers": 1024}
+mock-direct c=8 trial=1 OK status={"200": 4728} err={"aborted due to deadline": 8} p50=0.025329361 p99=0.025539374 rps=315
+mock-direct c=8 trial=2 OK status={"200": 4728} err={"aborted due to deadline": 8} p50=0.025346125 p99=0.025536947 rps=315
+mock-direct c=8 trial=3 OK status={"200": 4728} err={"aborted due to deadline": 8} p50=0.025331572 p99=0.025527305 rps=315
+CELL after c=8 mock={"ok": true, "sleepMs": 25, "frames": 1, "frameChars": 12, "workers": 1024}
+after c=8 trial=1 OK status={"200": 4418} err={"aborted due to deadline": 8} p50=0.027078773 p99=0.028677173 rps=295
+after c=8 trial=2 OK status={"200": 4414} err={"aborted due to deadline": 8} p50=0.027089688 p99=0.028848244 rps=294
+after c=8 trial=3 OK status={"200": 4401} err={"aborted due to deadline": 8} p50=0.027206155 p99=0.028753658 rps=293
+CELL mock-direct c=64 mock={"ok": true, "sleepMs": 25, "frames": 1, "frameChars": 12, "workers": 1024}
+mock-direct c=64 trial=1 OK status={"200": 37819} err={"aborted due to deadline": 61} p50=0.025317088 p99=0.02616864 rps=2523
+mock-direct c=64 trial=2 OK status={"200": 37760} err={"aborted due to deadline": 64} p50=0.025335097 p99=0.026190233 rps=2521
+mock-direct c=64 trial=3 OK status={"200": 37760} err={"aborted due to deadline": 64} p50=0.025341205 p99=0.026063665 rps=2521
+CELL after c=64 mock={"ok": true, "sleepMs": 25, "frames": 1, "frameChars": 12, "workers": 1024}
+after c=64 trial=1 OK status={"200": 36384} err={"aborted due to deadline": 64} p50=0.026181198 p99=0.02898117 rps=2429
+after c=64 trial=2 OK status={"200": 36220} err={"aborted due to deadline": 64} p50=0.026214562 p99=0.02938709 rps=2418
+after c=64 trial=3 OK status={"200": 36492} err={"aborted due to deadline": 64} p50=0.026114517 p99=0.028695794 rps=2436
+DONE

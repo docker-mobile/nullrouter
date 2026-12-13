@@ -1,0 +1,28 @@
+# Honest claims table (2026-12-13, this workstation)
+
+Every number under "measured here" comes from raw oha JSON retained beside this file. "Published" numbers are quoted from the competitor's own docs and were not reproduced here. Blank cells mean not measured.
+
+| Router | Measured here | Method and setup | Published claim (not reproduced) | Not measured |
+|---|---|---|---|---|
+| NullRouter | c=8: 292 rps, p50 27.26 ms (+1.95 over floor); c=64: 2448 rps, p50 26.05 ms (+0.77) | release build of bc5d05e, supervisor on base 31128, scratch state, API key enforced, mock 25 ms, mock restarted per cell with 1024 workers | none | streaming TTFT at scale, multi-hour soak, multi-host |
+| 9router | c=8: 245 rps, p50 31.57 ms (+6.28); c=64: 336 rps, p50 188.09 ms (+162.83) | 467e8ed, npm install without a lockfile (fresh resolution), Node 26.13.1, custom-server.js, port 30200 | RTK claims 20-40% token savings; no latency figure | token savings, real-provider latency |
+| OmniRoute | none | no successful build on this host (prior attempt failed on sandbox procfs) | no latency figure published | everything; no claim made |
+| LiteLLM | c=8: 133 rps, p50 57.04 ms (+31.75); c=64: 266 rps, p50 210.85 ms (+185.60) | 5ab51b19, proxy extra only on Python 3.12, 12 workers, local model cost map, port 30500 | "8 ms P95 at 1k RPS" | their 1k RPS setup, P95 comparison |
+| Bifrost | c=8: 296 rps, p50 26.87 ms (+1.59); c=64: 2443 rps, p50 25.89 ms (+0.63) | f636ae6, Go build with a go.work spanning core/framework/transports/plugins, UI placeholder embedded, inference auth disabled for the mock, key allows all models, port 30300 | 11 us overhead at 5k RPS on AWS t3.xlarge, excluding JSON marshal and HTTP | their AWS instance, 5k RPS regime |
+| AISix | c=8: 307 rps, p50 26.07 ms (+0.78); c=64: 2472 rps, p50 25.77 ms (+0.51) | 3061a56, release build with protoc, standalone resources file, thread-per-core defaults, port 30400 | onthebench rig figures on m7g.4xlarge | their rig, their concurrency grid |
+| Envoy Gateway | none | not an LLM proxy; its suite measures control-plane scale | none for LLM proxying | latency; feature comparison only |
+
+## What the table supports today
+- NullRouter beats 9router by 7.3x throughput and 7.2x lower p50 at c=64, and beats LiteLLM by 9.2x / 8.1x.
+- NullRouter is behind AISix (+0.77 vs +0.51 ms at c=64, 97% vs 98% of floor) and behind Bifrost on p50 (+0.77 vs +0.63) with equal throughput within noise.
+- No claim is made for OmniRoute or Envoy Gateway on latency.
+
+## Caveats
+- 25 ms mock service time; loopback only; end-to-end numbers are for this mock, not real providers.
+- 15 s trials at c=8 and c=64, 5 s warmup, three trials; medians reported.
+- Other tenants load this host; a 1 Hz load log is retained with the raw cells.
+- Mock restarted per cell; without that, pooled keep-alive connections cap throughput and starve later cells (defect documented in notes).
+
+
+## After merged change (raw artifact)
+After grid: [0m.omo/evidence/bench-20261213/after-worktree/table.md and raw/*.json. NullRouter c=8: 294 rps, p50 27.09 ms (+1.76 over floor); c=64: 2429 rps, p50 26.18 ms (+0.85). Compared with the before grid at the same concurrency, c=8 improved by 0.19 ms p50; c=64 regressed by 0.08 ms p50 and 19 rps. This does not meet the no-regression criterion. The after grid includes only NullRouter and the mock control; competitor rows refer to the same-day comparative grid earlier in this file's companion artifact. Do not claim a fresh after-grid victory over competitors.
