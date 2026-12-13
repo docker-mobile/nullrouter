@@ -111,60 +111,51 @@ where
     }
 }
 
-/// Accumulates raw upstream bytes and yields complete lines, lossy-UTF-8 converted.
-///
-/// [`nullrouter_translate::sse::LineBuffer`] reassembles split frames correctly but takes text, so a
-/// multi-byte codepoint (CJK, emoji) split across TCP chunks reached it already mangled: each
-/// orphaned half had been turned into U+FFFD by the per-chunk `from_utf8_lossy`, permanently, in the
-/// client-visible frames and the collapsed JSON. This buffer holds raw bytes and converts a line only
-/// once its terminating `\n` has arrived, so the line's remaining bytes heal a split codepoint. The
-/// partial tail stays buffered until the next chunk; at stream end it is converted as-is, where an
-/// orphaned half becomes U+FFFD because nothing is left to heal it. `\n` is single-byte, so a line
-/// boundary is always a safe split point for UTF-8.
+/// Decode UTF-8 only at a line boundary, never at a transport chunk boundary.
 struct ByteLines {
     buffer: Vec<u8>,
+    encoding: Encoding,
+    after_cr: bool,
 }
 
 impl ByteLines {
-    const fn new() -> Self {
-        Self { buffer: Vec::new() }
+    const fn new(encoding: Encoding) -> Self {
+        Self {
+            buffer: Vec::new(),
+            encoding,
+            after_cr: false,
+        }
     }
 
     /// Append a raw chunk and return every line it completed.
-    fn push(&mut self, bytes: &[u8]) -> Vec<String> {
-        self.buffer.extend_from_slice(bytes);
-
-        // Find the boundaries first, so the buffer is shifted exactly once rather than per line —
-        // the same shape `LineBuffer::push` is written in.
-        let mut lines = Vec::with_capacity(bytes.iter().filter(|&byte| *byte == b'\n').count());
-        let mut start = 0_usize;
-        while let Some(offset) = self
-            .buffer
-            .get(start..)
-            .and_then(|rest| rest.iter().position(|&byte| byte == b'\n'))
-        {
-            let end = start + offset;
-            lines.push(self.complete_line(start, end));
-            start = end + 1;
-        }
-        if start > 0 {
-            self.buffer.drain(..start);
+    fn push(&mut self, mut bytes: &[u8]) -> Vec<String> {
+        let mut lines = Vec::new();
+        while !bytes.is_empty() {
+            // A CR ends an SSE line immediately; its optional LF may be in the next read.
+            if std::mem::take(&mut self.after_cr) {
+                bytes = bytes.strip_prefix(b"\n").unwrap_or(bytes);
+            }
+            let Some(end) = bytes.iter().position(|&byte| {
+                byte == b'\n' || (self.encoding == Encoding::Sse && byte == b'\r')
+            }) else {
+                self.buffer.extend_from_slice(bytes);
+                break;
+            };
+            let (line, rest) = bytes.split_at(end);
+            let Some((&ending, tail)) = rest.split_first() else {
+                break;
+            };
+            if self.buffer.is_empty() {
+                lines.push(String::from_utf8_lossy(line).into_owned());
+            } else {
+                self.buffer.extend_from_slice(line);
+                lines.push(String::from_utf8_lossy(&self.buffer).into_owned());
+                self.buffer.clear();
+            }
+            self.after_cr = ending == b'\r';
+            bytes = tail;
         }
         lines
-    }
-
-    /// Convert one buffered line, stripping a `\r\n` ending.
-    fn complete_line(&self, start: usize, end: usize) -> String {
-        // `\r\n` line endings: the `\r` is dropped by the slice, matching `LineBuffer`. A `\r\n`
-        // split across chunks stays buffered with its line until the `\n` arrives, so the ending is
-        // stripped whatever the chunking.
-        let content_end = if end > start && self.buffer.get(end - 1) == Some(&b'\r') {
-            end - 1
-        } else {
-            end
-        };
-        let line = self.buffer.get(start..content_end).unwrap_or_default();
-        String::from_utf8_lossy(line).into_owned()
     }
 
     /// Take whatever remains after the stream ends, if it is not blank.
@@ -176,6 +167,62 @@ impl ByteLines {
             None
         } else {
             Some(trimmed.to_owned())
+        }
+    }
+}
+
+/// JSON is one record per line in NDJSON, but one record per *event* in SSE.
+struct TextFrames {
+    lines: ByteLines,
+    data: String,
+    first_line: bool,
+}
+
+impl TextFrames {
+    const fn new(encoding: Encoding) -> Self {
+        Self {
+            lines: ByteLines::new(encoding),
+            data: String::new(),
+            first_line: true,
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) -> impl Iterator<Item = Frame> {
+        self.lines.push(bytes).into_iter().filter_map(|line| {
+            if self.lines.encoding == Encoding::Ndjson {
+                return nullrouter_translate::sse::parse_line(&line, Encoding::Ndjson);
+            }
+            let line = if std::mem::take(&mut self.first_line) {
+                line.strip_prefix('\u{feff}').unwrap_or(&line)
+            } else {
+                &line
+            };
+            if line.is_empty() {
+                self.data.pop()?; // Strip the last data field's newline before dispatch.
+                let frame = if self.data == "[DONE]" {
+                    Some(Frame::Done)
+                } else {
+                    serde_json::from_str(&self.data).ok().map(Frame::Data)
+                };
+                self.data.clear();
+                return frame;
+            }
+            let (field, value) = line.split_once(':').unwrap_or((line, ""));
+            if field == "data" {
+                self.data.push_str(value.strip_prefix(' ').unwrap_or(value));
+                self.data.push('\n');
+            }
+            None
+        })
+    }
+
+    /// NDJSON permits a final unterminated record. SSE dispatches only on a blank line.
+    fn finish(&mut self) -> Option<Frame> {
+        match self.lines.encoding {
+            Encoding::Ndjson => {
+                nullrouter_translate::sse::parse_line(&self.lines.flush()?, Encoding::Ndjson)
+            }
+            Encoding::Sse => None,
         }
     }
 }
@@ -277,8 +324,7 @@ where
     S: FrameSink,
 {
     let framing = ClientFraming::for_format(source);
-    let encoding = upstream_encoding(target);
-    let mut buffer = ByteLines::new();
+    let mut buffer = TextFrames::new(upstream_encoding(target));
     let mut summary = StreamSummary::default();
     let mut body = response.bytes_stream();
     let mut client_gone = false;
@@ -299,10 +345,9 @@ where
                 break;
             }
         };
-        for line in buffer.push(&bytes) {
-            let (flow, delivered) = emit_line(
-                &line,
-                encoding,
+        for frame in buffer.push(&bytes) {
+            let (flow, delivered) = emit_frame(
+                frame,
                 target,
                 source,
                 framing,
@@ -319,13 +364,9 @@ where
         }
     }
 
-    // A final unterminated line still carries a frame. Its bytes could not be healed by a
-    // terminator that never arrived, so an orphaned codepoint half in it becomes U+FFFD here rather
-    // than mid-stream.
-    if !client_gone && let Some(line) = buffer.flush() {
-        let (_, delivered) = emit_line(
-            &line,
-            encoding,
+    if !client_gone && let Some(frame) = buffer.finish() {
+        let (flow, delivered) = emit_frame(
+            frame,
             target,
             source,
             framing,
@@ -334,6 +375,7 @@ where
             &mut sink,
         )
         .await;
+        client_gone = flow.is_break();
         delivered_frames += delivered;
     }
 
@@ -764,11 +806,10 @@ impl Flow {
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "threads the full per-line translation context; splitting it would only move the arguments into a struct used once"
+    reason = "threads the full per-frame translation context; splitting it would only move the arguments into a struct used once"
 )]
-async fn emit_line<S>(
-    line: &str,
-    encoding: Encoding,
+async fn emit_frame<S>(
+    frame: Frame,
     target: Format,
     source: Format,
     framing: ClientFraming,
@@ -779,9 +820,6 @@ async fn emit_line<S>(
 where
     S: FrameSink,
 {
-    let Some(frame) = nullrouter_translate::sse::parse_line(line, encoding) else {
-        return (Flow::Continue, 0);
-    };
     // Upstream's terminator is replaced by ours after translation completes.
     let Frame::Data(payload) = frame else {
         return (Flow::Continue, 0);
@@ -905,8 +943,6 @@ pub async fn collapse_stream_to_json(
     model: &str,
     state: &mut StreamState,
 ) -> Value {
-    let encoding = upstream_encoding(target);
-    let mut buffer = ByteLines::new();
     let mut body = response.bytes_stream();
     // Set when the read ends abnormally rather than with a clean close or an upstream terminator:
     // the collapsed answer is truncated, and must not read as a complete one.
@@ -957,6 +993,7 @@ pub async fn collapse_stream_to_json(
         // they are taken as they are rather than run through a translator that has no arm for this format.
         abnormal_end = collapse_binary_body(&mut body, target, model, state, &mut take).await;
     } else {
+        let mut buffer = TextFrames::new(upstream_encoding(target));
         while let Some(chunk) = body.next().await {
             let bytes = match chunk {
                 Ok(bytes) => bytes,
@@ -967,19 +1004,14 @@ pub async fn collapse_stream_to_json(
                     break;
                 }
             };
-            for line in buffer.push(&bytes) {
-                if let Some(Frame::Data(payload)) =
-                    nullrouter_translate::sse::parse_line(&line, encoding)
-                {
+            for frame in buffer.push(&bytes) {
+                if let Frame::Data(payload) = frame {
                     // Always pivot to OpenAI: the JSON envelope below is OpenAI-shaped.
                     take(translate_response(target, Format::OpenAi, &payload, state));
                 }
             }
         }
-        if let Some(line) = buffer.flush()
-            && let Some(Frame::Data(payload)) =
-                nullrouter_translate::sse::parse_line(&line, encoding)
-        {
+        if let Some(Frame::Data(payload)) = buffer.finish() {
             take(translate_response(target, Format::OpenAi, &payload, state));
         }
     }
@@ -1154,6 +1186,23 @@ mod tests {
     fn ollama_upstream_is_ndjson() {
         assert_eq!(upstream_encoding(Format::Ollama), Encoding::Ndjson);
         assert_eq!(upstream_encoding(Format::OpenAi), Encoding::Sse);
+
+        let mut buffer = super::TextFrames::new(upstream_encoding(Format::Ollama));
+        let mut records = Vec::new();
+        for byte in "{\"text\":\"🌍\"}\r\n{\"n\":2}\n{\"done\":true}"
+            .as_bytes()
+            .chunks(1)
+        {
+            records.extend(buffer.push(byte));
+        }
+        assert_eq!(
+            records,
+            [
+                Frame::Data(json!({"text": "🌍"})),
+                Frame::Data(json!({"n": 2}))
+            ]
+        );
+        assert_eq!(buffer.finish(), Some(Frame::Data(json!({"done": true}))));
     }
 
     #[test]
@@ -1242,7 +1291,7 @@ mod tests {
         let line = "data: {\"t\":\"世→界 emoji 🌍\"}\n";
         let bytes = line.as_bytes();
         for split in 1..bytes.len() {
-            let mut buffer = ByteLines::new();
+            let mut buffer = ByteLines::new(Encoding::Sse);
             let mut lines = buffer.push(bytes.get(..split).unwrap_or_default());
             lines.extend(buffer.push(bytes.get(split..).unwrap_or_default()));
             assert_eq!(
@@ -1266,7 +1315,7 @@ mod tests {
         // arrives: it must stay buffered as raw bytes, not become a replacement character the moment
         // the chunk that carried it ends. At stream end an unterminated tail is converted as-is — its
         // bytes could not be healed by a terminator that never arrived.
-        let mut buffer = ByteLines::new();
+        let mut buffer = ByteLines::new(Encoding::Sse);
         assert!(
             buffer.push("data: {\"t\":\"世界\"".as_bytes()).is_empty(),
             "the line is not terminated yet"
@@ -1281,7 +1330,7 @@ mod tests {
             Some(Frame::Data(json!({ "t": "世界" }))),
         );
 
-        let mut tail = ByteLines::new();
+        let mut tail = ByteLines::new(Encoding::Sse);
         assert!(tail.push(b"data: [DO").is_empty());
         assert_eq!(tail.flush().as_deref(), Some("data: [DO"));
         assert_eq!(tail.flush(), None, "a blank tail flushes to nothing");
@@ -1334,6 +1383,82 @@ mod tests {
             .send()
             .await
             .expect("connected")
+    }
+
+    #[tokio::test]
+    async fn sse_framing_relays_one_joined_event_per_blank_line() {
+        let payload = json!({ "choices": [{ "delta": { "content": "🌍" } }] });
+        for ending in ["\n", "\r\n", "\r"] {
+            let body = [
+                "\u{feff}data: {\"choices\":",
+                ": keep-alive",
+                "id: 17",
+                "retry: 1000",
+                "event: delta",
+                "data:[{\"delta\":{\"content\":\"🌍\"}}]}",
+                "",
+                // Without the required joining newline these would form a valid number, 12.
+                "data: {\"n\":1",
+                "data:2}",
+                "",
+                // Two complete values in one event are not two JSON events.
+                "data: {}",
+                "data: {}",
+                "",
+                // EOF is not an SSE event delimiter.
+                "data: {}",
+            ]
+            .join(ending);
+            let response = response_for(stalled_sse_server(false, body.as_bytes()), 5_000).await;
+            let mut frames = Vec::new();
+            let summary = pipe_stream(
+                response,
+                Format::OpenAi,
+                Format::OpenAi,
+                &mut StreamState::new(Clock::System),
+                |frame| {
+                    frames.push(frame);
+                    Ok(())
+                },
+            )
+            .await;
+            assert_eq!(summary.text, "🌍", "line ending {ending:?}");
+            assert_eq!(
+                frames,
+                [
+                    format!("data: {payload}\n\n"),
+                    "data: [DONE]\n\n".to_owned()
+                ]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn sse_framing_collapses_a_multiline_event() {
+        let body = b"data: {\"choices\":[\rdata: {\"delta\":{\"content\":\"hello\"}}]}\r\r";
+        let response = response_for(stalled_sse_server(false, body), 5_000).await;
+        let value = collapse_stream_to_json(
+            response,
+            Format::OpenAi,
+            "test-model",
+            &mut StreamState::new(Clock::System),
+        )
+        .await;
+        assert_eq!(
+            value.pointer("/choices/0/message/content"),
+            Some(&json!("hello"))
+        );
+    }
+
+    #[test]
+    fn sse_framing_preserves_lines_across_single_byte_reads() {
+        let mut buffer = ByteLines::new(Encoding::Sse);
+        let lines: Vec<_> = "data: 世界\r\ndata: 🌍\r\r"
+            .as_bytes()
+            .chunks(1)
+            .flat_map(|byte| buffer.push(byte))
+            .collect();
+        assert_eq!(lines, ["data: 世界", "data: 🌍", ""]);
     }
 
     #[tokio::test]
