@@ -1897,9 +1897,22 @@ impl Runtime {
         }
 
         // Success: clear any prior cooldown on this account.
-        self.state
-            .clear_error(&credentials.connection_id, Some(&target.model))
-            .await;
+        //
+        // Not awaited: this is bookkeeping for the next selection, not part of this
+        // response, and a state round trip here sits directly on the client's latency path
+        // (about 0.4 ms at concurrency 64 in the attribution report). A failed write is
+        // logged by the client and the cooldown simply survives until the next success.
+        let state_client = self.state.clone();
+        let connection_id = credentials.connection_id.clone();
+        let cleared_model = target.model.clone();
+        tokio::spawn(async move {
+            state_client
+                .clear_error(
+                    &connection_id,
+                    (!cleared_model.is_empty()).then_some(cleared_model.as_str()),
+                )
+                .await;
+        });
 
         let mut state = StreamState::new(Clock::System);
         state.tool_name_map = translated.tool_name_map;
