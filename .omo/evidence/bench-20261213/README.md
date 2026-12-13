@@ -118,3 +118,13 @@ Attempted on the isolated main stack at :33128. The stock run.sh guard refused a
 
 ## Official run.sh attempt after derived-port support
 The current branch supports NULLROUTER_BASE_PORT in benches/serve.sh and resources.sh, with overflow validation. Attempting the official run.sh against the isolated :33128 stack still refused because :20128, the production gateway, was simultaneously listening. That refusal is correct by design: two routers on one CPU would contaminate latency. I left production untouched. Exact log: /root/nr-bench/official-derived.log. The full official 12-cell before/after ratio gate therefore remains an acknowledged evidence gap; custom oha cells are retained separately and are not passed off as official run.sh output.
+
+
+## Verify script correction (9a5b491 plus follow-up)
+The standard verify gate originally hardcoded the shared checkout path and probed dashboard assets on the gateway port. The script now uses its computed ROOT for every build/test/css check, verifies bindgen and package swap in the failing command chain, and probes dashboard assets on BASE+2 (the static dashboard host), while gateway API probes stay on BASE. This was validated by direct HTTP 200 checks for dashboard HTML, WASM, CSS and both fonts at :33130. Full gate rerun is in progress on the isolated stack.
+
+
+## Final pushed-main verification and harness port behavior
+The verify script now probes the gateway at BASE and static assets at BASE+2. It passed on isolated stack base 33128 at /root/nr-bench/verify-main-final5.log: fmt, pricing check, WASM check, release build, workspace tests, Clippy, dashboard native tests, npm CSS build, CSS contract, wasm-bindgen package, gateway/state/models/dashboard and five static assets all exit 0. An earlier asset probe run was started while a stale verify wrapper also ran; final5 is the single clean authoritative pass. Port helper test benches/test_service_ports.sh passed; it confirms default base+0..7 derivation and refuses overflow.
+
+Official run.sh S1-S6 remains unmeasured because its guard refuses while production owns 20128; this is an explicit evidence gap, not a timing result.
