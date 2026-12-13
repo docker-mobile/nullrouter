@@ -269,10 +269,11 @@ type CachedContext = Option<(std::time::Instant, std::sync::Arc<RoutingContext>)
 
 /// Coalesce repeated success bookkeeping and keep slow state writes bounded.
 const MAX_PENDING_COOLDOWN_CLEARS: usize = 1024;
+type CooldownClearKey = (String, Option<String>);
 
 #[derive(Debug, Default)]
 struct CooldownClearQueue {
-    pending: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(String, Option<String>)>>>,
+    pending: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<CooldownClearKey>>>,
 }
 
 impl Clone for CooldownClearQueue {
@@ -284,7 +285,7 @@ impl Clone for CooldownClearQueue {
 }
 
 impl CooldownClearQueue {
-    fn try_insert(&self, key: (String, Option<String>)) -> bool {
+    fn try_insert(&self, key: CooldownClearKey) -> bool {
         let Ok(mut pending) = self.pending.lock() else {
             return false;
         };
@@ -294,7 +295,7 @@ impl CooldownClearQueue {
         pending.insert(key)
     }
 
-    fn remove(&self, key: &(String, Option<String>)) {
+    fn remove(&self, key: &CooldownClearKey) {
         if let Ok(mut pending) = self.pending.lock() {
             pending.remove(key);
         }
@@ -672,7 +673,9 @@ mod cooldown_clear_queue_tests {
         }
         assert_eq!(queue.len(), MAX_PENDING_COOLDOWN_CLEARS);
         assert!(!queue.try_insert(("overflow".to_owned(), None)));
-        queue.remove(&held[0]);
+        if let Some(key) = held.first() {
+            queue.remove(key);
+        }
         assert!(queue.try_insert(("after-completion".to_owned(), None)));
         assert_eq!(queue.len(), MAX_PENDING_COOLDOWN_CLEARS);
     }

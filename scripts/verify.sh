@@ -47,14 +47,15 @@ run_check wasm_bundle "cd '$ROOT' && cargo build -p nullrouter-dashboard-wasm --
 
 BASE="${NULLROUTER_BASE_PORT:-20128}"
 STATE=$((BASE + 6))
+DASHBOARD=$((BASE + 2))
 run_check gateway_health "curl -fsS http://127.0.0.1:${BASE}/api/health"
 run_check state_health "curl -fsS http://127.0.0.1:${STATE}/health"
 run_check models "curl -fsS http://127.0.0.1:${BASE}/v1/models -o /dev/null"
-run_check dashboard_html "curl -fsS http://127.0.0.1:${BASE}/dashboard -o /dev/null"
-run_check wasm_asset "curl -fsS http://127.0.0.1:${BASE}/pkg/dashboard_leptos_bg.wasm -o /dev/null"
-run_check css_asset "curl -fsS http://127.0.0.1:${BASE}/assets/dashboard/app.css -o /dev/null"
-run_check display_font "curl -fsS http://127.0.0.1:${BASE}/assets/fonts/space-grotesk-latin-wght-normal.woff2 -o /dev/null"
-run_check mono_font "curl -fsS http://127.0.0.1:${BASE}/assets/fonts/jetbrains-mono-latin-wght-normal.woff2 -o /dev/null"
+run_check dashboard_html "curl -fsS http://127.0.0.1:${DASHBOARD}/dashboard -o /dev/null"
+run_check wasm_asset "curl -fsS http://127.0.0.1:${DASHBOARD}/pkg/dashboard_leptos_bg.wasm -o /dev/null"
+run_check css_asset "curl -fsS http://127.0.0.1:${DASHBOARD}/assets/dashboard/app.css -o /dev/null"
+run_check display_font "curl -fsS http://127.0.0.1:${DASHBOARD}/assets/fonts/space-grotesk-latin-wght-normal.woff2 -o /dev/null"
+run_check mono_font "curl -fsS http://127.0.0.1:${DASHBOARD}/assets/fonts/jetbrains-mono-latin-wght-normal.woff2 -o /dev/null"
 
 printf '\n=== SUMMARY ===\n'
 for result in "${results[@]}"; do
