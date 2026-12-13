@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use nullrouter_providers::registry;
-use reqwest::{Client, Response, StatusCode};
+use reqwest::{Body, Client, Method, Request, Response, StatusCode};
 use serde_json::Value;
 
 use crate::bespoke;
@@ -132,14 +132,28 @@ impl PreparedRequest {
     ///
     /// The binary body when the provider has one, and the serialised JSON otherwise.
     pub fn payload(&self) -> Result<Vec<u8>, ExecuteError> {
-        self.binary_body.as_ref().map_or_else(
-            || {
-                serde_json::to_vec(&self.body)
-                    .map_err(|error| ExecuteError::Serialize(error.to_string()))
-            },
-            |bytes| Ok(bytes.clone()),
-        )
+        self.binary_body
+            .as_ref()
+            .map_or_else(|| serialize_body(&self.body), |bytes| Ok(bytes.clone()))
     }
+
+    fn take_wire_body(&mut self) -> Result<Body, ExecuteError> {
+        self.binary_body
+            .take()
+            .map_or_else(|| serialize_body(&self.body), Ok)
+            .map(Body::from)
+    }
+}
+
+fn serialize_body(body: &Value) -> Result<Vec<u8>, ExecuteError> {
+    serde_json::to_vec(body).map_err(|error| ExecuteError::Serialize(error.to_string()))
+}
+
+fn replay_body(template: &Request) -> Result<Body, ExecuteError> {
+    template
+        .try_clone()
+        .and_then(|mut request| request.body_mut().take())
+        .ok_or_else(|| ExecuteError::Serialize("prepared body is not replayable".to_owned()))
 }
 
 /// Build the request a dispatch will send, without sending it.
@@ -535,15 +549,9 @@ impl Executor {
             )
         });
         let client = self.client_for(request.credentials);
-        let prepared = prepare(&request);
-        let PreparedRequest {
-            headers,
-            body: outgoing,
-            url_suffix: suffix,
-            chat_path,
-            binary_body: _binary,
-        } = &prepared;
-        let payload = prepared.payload()?;
+        let mut prepared = prepare(&request);
+        let mut body = Some(prepared.take_wire_body()?);
+        let mut template = None;
 
         let total_urls = fallback_count(provider);
         let mut attempts_by_url: BTreeMap<usize, u32> = BTreeMap::new();
@@ -553,8 +561,8 @@ impl Executor {
         while url_index < total_urls {
             // An RPC path replaces the base URL's path; a suffix appends to it. Only one applies.
             let Some(url) = build_url(provider, request.credentials, url_index).map(|url| {
-                chat_path.as_ref().map_or_else(
-                    || format!("{url}{suffix}"),
+                prepared.chat_path.as_ref().map_or_else(
+                    || format!("{url}{}", prepared.url_suffix),
                     |path| format!("{}{path}", url.trim_end_matches('/')),
                 )
             }) else {
@@ -564,18 +572,30 @@ impl Executor {
             };
 
             let mut builder = client.post(&url).timeout(timeout);
-            for (key, value) in headers {
+            for (key, value) in &prepared.headers {
                 builder = builder.header(key, value);
             }
             // A few headers name the endpoint rather than the credential, so they can only be added once a
             // URL has been chosen from the fallback list.
-            let mut per_url = headers.clone();
-            for (key, value) in bespoke::url_headers(provider, &url) {
-                builder = builder.header(&key, &value);
-                per_url.insert(key, value);
+            let url_headers = bespoke::url_headers(provider, &url);
+            for (key, value) in &url_headers {
+                builder = builder.header(key, value);
             }
 
-            match builder.body(payload.clone()).send().await {
+            let response = match builder.build() {
+                Ok(mut attempt) => {
+                    // reqwest exposes cloning its byte-backed Body through Request::try_clone.
+                    let template = template.get_or_insert_with(|| {
+                        let mut template = Request::new(Method::POST, attempt.url().clone());
+                        *template.body_mut() = body.take();
+                        template
+                    });
+                    *attempt.body_mut() = Some(replay_body(template)?);
+                    client.execute(attempt).await
+                }
+                Err(error) => Err(error),
+            };
+            match response {
                 Ok(response) => {
                     let status = response.status().as_u16();
 
@@ -599,14 +619,15 @@ impl Executor {
                         continue;
                     }
 
+                    prepared.headers.extend(url_headers);
                     return Ok(ExecuteOutcome {
                         response,
                         url,
                         // The set that actually went out, endpoint-specific headers included.
-                        headers: per_url,
+                        headers: prepared.headers,
                         // What actually went out, envelope included, so request
                         // logging shows the body the provider received.
-                        sent_body: outgoing.clone(),
+                        sent_body: prepared.body,
                     });
                 }
                 Err(error) => {
@@ -693,9 +714,46 @@ fn resolve_retry_entry(
 
 #[cfg(test)]
 mod tests {
-    use super::{ExecuteError, Executor, resolve_retry_entry};
+    use super::{
+        ExecuteError, ExecuteRequest, Executor, prepare, replay_body, resolve_retry_entry,
+    };
     use crate::credentials::Credentials;
+    use reqwest::{Method, Request};
     use serde_json::json;
+
+    #[test]
+    fn replayed_json_and_cursor_bodies_share_the_original_bytes() {
+        let body = json!({
+            "model": "test-model",
+            "messages": [{ "role": "user", "content": "retry this" }],
+        });
+        let credentials = Credentials::default();
+        for provider in ["openai", "cursor"] {
+            let mut prepared = prepare(&ExecuteRequest {
+                provider,
+                body: &body,
+                stream: false,
+                credentials: &credentials,
+            });
+            let expected = prepared.payload().expect("encode original payload");
+            let binary_ptr = prepared.binary_body.as_deref().map(<[u8]>::as_ptr);
+            let mut template = Request::new(Method::POST, "http://localhost/".parse().unwrap());
+            *template.body_mut() = Some(prepared.take_wire_body().expect("prepare wire body"));
+
+            let first = replay_body(&template).expect("first attempt body");
+            let first_bytes = first.as_bytes().expect("byte-backed first attempt");
+            assert_eq!(first_bytes, expected, "{provider}");
+            if provider == "cursor" {
+                assert_eq!(Some(first_bytes.as_ptr()), binary_ptr);
+            }
+            for _ in 0..2 {
+                let retry = replay_body(&template).expect("retry body");
+                let retry_bytes = retry.as_bytes().expect("byte-backed retry");
+                assert_eq!(retry_bytes, first_bytes, "{provider}");
+                assert_eq!(retry_bytes.as_ptr(), first_bytes.as_ptr(), "{provider}");
+            }
+        }
+    }
 
     /// How many proxied clients the executor has cached.
     ///

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use mock_upstream::{MockResponse, MockUpstream};
 use nullrouter_execute::credentials::Credentials;
-use nullrouter_execute::{ExecuteRequest, Executor, collapse_stream_to_json, pipe_stream};
+use nullrouter_execute::{ExecuteRequest, Executor, Tuning, collapse_stream_to_json, pipe_stream};
 use nullrouter_providers::Format;
 use nullrouter_translate::StreamState;
 use nullrouter_translate::state::Clock;
@@ -82,6 +82,45 @@ async fn non_streaming_request_reaches_upstream_with_auth_and_body() {
 
     let sent: Value = serde_json::from_str(&request.body).expect("body is JSON");
     assert_eq!(sent.pointer("/messages/0/content"), Some(&json!("hello")));
+}
+
+#[tokio::test]
+async fn status_retries_send_identical_json_bytes() {
+    let server = MockUpstream::start(vec![
+        MockResponse::json(503, "{}"),
+        MockResponse::json(503, "{}"),
+        MockResponse::json(200, "{}"),
+    ])
+    .await;
+    let credentials = credentials_for(&base_url_for(&server));
+    let body = json!({ "model": "gpt-5", "messages": [{ "role": "user", "content": "café" }] });
+    let executor = Executor::new();
+    executor.set_tuning(Tuning {
+        retry_503_max: 2,
+        retry_503_delay_ms: 0,
+        ..Tuning::default()
+    });
+
+    let outcome = executor
+        .execute(ExecuteRequest {
+            provider: "openai-compatible-test",
+            body: &body,
+            stream: false,
+            credentials: &credentials,
+        })
+        .await;
+
+    assert!(
+        matches!(&outcome, Ok(result) if result.status().as_u16() == 200),
+        "{outcome:?}"
+    );
+    let requests = server.requests();
+    let expected = body.to_string();
+    let wire_bodies: Vec<_> = requests
+        .iter()
+        .map(|attempt| attempt.body.as_bytes())
+        .collect();
+    assert_eq!(wire_bodies, [expected.as_bytes(); 3]);
 }
 
 #[tokio::test]
