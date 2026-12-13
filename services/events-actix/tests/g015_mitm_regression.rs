@@ -219,7 +219,7 @@ async fn g015_owned_streams_keep_sse_frames_onmessage_data_and_cors() -> TestRes
     assert_eq!(field(connected, "connected")?, true);
     let usage_data = frame_data(&usage_frames, "usage")?;
     assert_eq!(field(usage_data, "liveTelemetry")?, false);
-    assert_eq!(field(usage_data, "activeRequests")?, 0);
+    assert!(usage_data.get("activeRequests").is_none());
     assert_eq!(field(usage_data, "requestsToday")?, 0);
     assert_eq!(field(usage_data, "tokensToday")?, 0);
 

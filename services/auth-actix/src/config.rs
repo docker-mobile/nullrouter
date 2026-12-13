@@ -5,11 +5,6 @@ use reqwest::Url;
 use thiserror::Error;
 
 const MIN_SESSION_SECRET_BYTES: usize = 32;
-const DEFAULT_STATE_VALIDATION_URL: &str = "http://127.0.0.1:20134/internal/v1/keys/validate";
-const DEFAULT_STATE_AUTH_SETTINGS_URL: &str = "http://127.0.0.1:20134/internal/v1/auth-settings";
-/// Where a username and password are checked against the managed accounts. Under `/internal`, which
-/// the gateway refuses, so it is reachable only on loopback.
-const DEFAULT_STATE_USERS_VERIFY_URL: &str = "http://127.0.0.1:20134/internal/v1/users/verify";
 /// Fallback public origin, used to build the OIDC `redirect_uri` and the SAML ACS
 /// URL when the request carries no usable host. Matches the dashboard's port.
 const DEFAULT_PUBLIC_ORIGIN: &str = "http://localhost:20128";
@@ -97,9 +92,24 @@ pub enum AuthConfigError {
 
 impl AuthConfig {
     pub fn new(session_secret: Vec<u8>, password: PasswordConfig) -> Result<Self, AuthConfigError> {
-        let state_validation_url = parse_state_url(DEFAULT_STATE_VALIDATION_URL)?;
-        let state_auth_settings_url = parse_state_url(DEFAULT_STATE_AUTH_SETTINGS_URL)?;
-        let state_users_verify_url = parse_state_url(DEFAULT_STATE_USERS_VERIFY_URL)?;
+        Self::with_state_env(session_secret, password, |_| None)
+    }
+
+    fn with_state_env(
+        session_secret: Vec<u8>,
+        password: PasswordConfig,
+        get: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, AuthConfigError> {
+        let addr = state_addr(&get);
+        let endpoint = |name, path| {
+            parse_state_url(
+                &get(name).unwrap_or_else(|| format!("http://{addr}/internal/v1/{path}")),
+            )
+        };
+        let state_validation_url = endpoint("NULLROUTER_STATE_VALIDATE_URL", "keys/validate")?;
+        let state_auth_settings_url =
+            endpoint("NULLROUTER_STATE_AUTH_SETTINGS_URL", "auth-settings")?;
+        let state_users_verify_url = endpoint("NULLROUTER_STATE_USERS_VERIFY_URL", "users/verify")?;
         let config = Self {
             session_secret,
             password,
@@ -161,7 +171,8 @@ impl AuthConfig {
                 ));
             }
         };
-        let mut config = Self::new(session_secret, password)?;
+        let mut config =
+            Self::with_state_env(session_secret, password, |name| env::var(name).ok())?;
         // Defaults to on in production, so a session cookie is never sent over plaintext HTTP
         // unless an operator explicitly asks for that. Still overridable either way: a deployment
         // terminating TLS at a proxy that speaks HTTP to this service internally needs `false`.
@@ -186,15 +197,6 @@ impl AuthConfig {
             Duration::from_secs(env_u64("NULLROUTER_AUTH_STATE_TIMEOUT_SECONDS", 2)?);
         config.oidc_timeout =
             Duration::from_secs(env_u64("NULLROUTER_AUTH_OIDC_TIMEOUT_SECONDS", 10)?);
-        if let Ok(url) = env::var("NULLROUTER_STATE_VALIDATE_URL") {
-            config.state_validation_url = parse_state_url(&url)?;
-        }
-        if let Ok(url) = env::var("NULLROUTER_STATE_AUTH_SETTINGS_URL") {
-            config.state_auth_settings_url = parse_state_url(&url)?;
-        }
-        if let Ok(url) = env::var("NULLROUTER_STATE_USERS_VERIFY_URL") {
-            config.state_users_verify_url = parse_state_url(&url)?;
-        }
         // Upstream reads BASE_URL for the same purpose.
         config.public_origin = ["NULLROUTER_PUBLIC_ORIGIN", "BASE_URL"]
             .into_iter()
@@ -374,6 +376,110 @@ fn env_u64(name: &'static str, default: u64) -> Result<u64, AuthConfigError> {
             .map_err(|_| AuthConfigError::InvalidEnvironment(name)),
         Err(env::VarError::NotPresent) => Ok(default),
         Err(env::VarError::NotUnicode(_)) => Err(AuthConfigError::InvalidEnvironment(name)),
+    }
+}
+
+fn state_addr(get: impl Fn(&str) -> Option<String>) -> String {
+    get("NULLROUTER_STATE_ADDR")
+        .filter(|addr| !addr.trim().is_empty())
+        .unwrap_or_else(|| {
+            let base = get("NULLROUTER_BASE_PORT")
+                .and_then(|value| value.parse::<u16>().ok())
+                .or_else(|| {
+                    get("NULLROUTER_AUTH_PORT")
+                        .and_then(|value| value.parse::<u16>().ok())
+                        .and_then(|port| port.checked_sub(7))
+                })
+                .unwrap_or(20128);
+            format!("127.0.0.1:{}", u32::from(base) + 6)
+        })
+}
+
+#[cfg(test)]
+mod state_endpoint_tests {
+    use super::state_addr;
+
+    #[test]
+    fn state_address_follows_stack_and_prefers_explicit_override() {
+        let settings = [
+            ("NULLROUTER_AUTH_PORT", "40007"),
+            ("NULLROUTER_BASE_PORT", "41000"),
+            ("NULLROUTER_STATE_ADDR", "localhost:42000"),
+        ];
+        let expected = [
+            "127.0.0.1:20134",
+            "127.0.0.1:40006",
+            "127.0.0.1:41006",
+            "localhost:42000",
+        ];
+        for (count, expected) in expected.into_iter().enumerate() {
+            let addr = state_addr(|key| {
+                settings
+                    .iter()
+                    .take(count)
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| (*v).to_owned())
+            });
+            assert_eq!(addr, expected);
+        }
+    }
+
+    #[test]
+    fn auth_endpoint_urls_override_state_address_independently() {
+        use super::{AuthConfig, PasswordConfig};
+        let settings = [
+            ("NULLROUTER_STATE_ADDR", "localhost:42000"),
+            (
+                "NULLROUTER_STATE_VALIDATE_URL",
+                "http://localhost:43000/key",
+            ),
+            (
+                "NULLROUTER_STATE_AUTH_SETTINGS_URL",
+                "http://localhost:43001/settings",
+            ),
+            (
+                "NULLROUTER_STATE_USERS_VERIFY_URL",
+                "http://localhost:43002/user",
+            ),
+        ];
+        for count in 1..=settings.len() {
+            let config = AuthConfig::with_state_env(
+                vec![0; 32],
+                PasswordConfig::Plaintext(String::new()),
+                |key| {
+                    settings
+                        .iter()
+                        .take(count)
+                        .find(|(k, _)| *k == key)
+                        .map(|(_, v)| (*v).to_owned())
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                config.state_validation_url().as_str(),
+                if count >= 2 {
+                    "http://localhost:43000/key"
+                } else {
+                    "http://localhost:42000/internal/v1/keys/validate"
+                }
+            );
+            assert_eq!(
+                config.state_auth_settings_url().as_str(),
+                if count >= 3 {
+                    "http://localhost:43001/settings"
+                } else {
+                    "http://localhost:42000/internal/v1/auth-settings"
+                }
+            );
+            assert_eq!(
+                config.state_users_verify_url().as_str(),
+                if count >= 4 {
+                    "http://localhost:43002/user"
+                } else {
+                    "http://localhost:42000/internal/v1/users/verify"
+                }
+            );
+        }
     }
 }
 

@@ -291,7 +291,10 @@ async fn usage_stream_returns_parseable_default_sse_when_requested() -> TestResu
 
     let usage = frame_data(&frames, "usage")?;
     assert_eq!(field(usage, "liveTelemetry")?, false);
-    assert_eq!(field(usage, "activeRequests")?, 0);
+    assert!(
+        usage.get("activeRequests").is_none(),
+        "offline telemetry cannot report an in-flight count"
+    );
     assert_eq!(field(usage, "requestsToday")?, 0);
     assert_eq!(field(usage, "tokensToday")?, 0);
     assert!(array_field(usage, "recentRequests")?.is_empty());

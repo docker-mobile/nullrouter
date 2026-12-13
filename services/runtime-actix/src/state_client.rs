@@ -7,14 +7,13 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use nullrouter_contracts::UsageReport;
 use nullrouter_execute::Credentials;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::combo::ModelSignal;
 
-/// Default loopback address of `nullrouter-state`.
-const DEFAULT_STATE_ADDR: &str = "127.0.0.1:20134";
 /// State calls are loopback and must never stall a provider request for long.
 const STATE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -219,27 +218,6 @@ pub(crate) struct ComboStrategyOverride {
     pub panel_hard_timeout_ms: Option<u64>,
 }
 
-/// Usage report sent after a request finishes.
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct UsageReport {
-    pub provider: String,
-    pub model: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub connection_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub endpoint: Option<String>,
-    pub status: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub status_code: Option<u16>,
-    pub prompt_tokens: u64,
-    pub completion_tokens: u64,
-    pub cached_tokens: u64,
-    pub latency_ms: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
 /// One account-cooldown report.
 #[derive(Debug)]
 pub(crate) struct Cooldown<'a> {
@@ -325,8 +303,7 @@ impl Default for StateClient {
 impl StateClient {
     /// Client pointed at `NULLROUTER_STATE_ADDR`, or the default loopback port.
     pub(crate) fn from_env() -> Self {
-        let addr = std::env::var("NULLROUTER_STATE_ADDR")
-            .unwrap_or_else(|_| DEFAULT_STATE_ADDR.to_owned());
+        let addr = state_addr(|name| std::env::var(name).ok());
         Self::new(&addr)
     }
 
@@ -610,5 +587,54 @@ mod usage_queue_tests {
             queue.try_acquire().is_some(),
             "a completed POST should free its slot"
         );
+    }
+}
+
+fn state_addr(get: impl Fn(&str) -> Option<String>) -> String {
+    get("NULLROUTER_STATE_ADDR")
+        .filter(|addr| !addr.trim().is_empty())
+        .unwrap_or_else(|| {
+            let base = get("NULLROUTER_BASE_PORT")
+                .and_then(|value| value.parse::<u16>().ok())
+                .or_else(|| {
+                    get("PORT")
+                        .or_else(|| get("NULLROUTER_RUNTIME_PORT"))
+                        .and_then(|value| value.parse::<u16>().ok())
+                        .and_then(|port| port.checked_sub(4))
+                })
+                .unwrap_or(20128);
+            format!("127.0.0.1:{}", u32::from(base) + 6)
+        })
+}
+
+#[cfg(test)]
+mod state_endpoint_tests {
+    use super::state_addr;
+
+    #[test]
+    fn state_address_follows_stack_and_prefers_explicit_override() {
+        let settings = [
+            ("NULLROUTER_RUNTIME_PORT", "40004"),
+            ("PORT", "40504"),
+            ("NULLROUTER_BASE_PORT", "41000"),
+            ("NULLROUTER_STATE_ADDR", "localhost:42000"),
+        ];
+        let expected = [
+            "127.0.0.1:20134",
+            "127.0.0.1:40006",
+            "127.0.0.1:40506",
+            "127.0.0.1:41006",
+            "localhost:42000",
+        ];
+        for (count, expected) in expected.into_iter().enumerate() {
+            let addr = state_addr(|key| {
+                settings
+                    .iter()
+                    .take(count)
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| (*v).to_owned())
+            });
+            assert_eq!(addr, expected);
+        }
     }
 }

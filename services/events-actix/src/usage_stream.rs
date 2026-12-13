@@ -10,8 +10,6 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-/// Default loopback address of `nullrouter-state`.
-const DEFAULT_STATE_ADDR: &str = "127.0.0.1:20134";
 /// How often to re-read usage. Matches upstream's dashboard cadence closely
 /// enough to feel live without hammering the state service.
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -31,6 +29,7 @@ pub(crate) struct UsageFrame {
     pub tokens_today: u64,
     /// The recorded cost estimate for today, or empty when nothing was recorded.
     pub estimated_cost: String,
+    /// State's usage records, forwarded without projecting away `apiKeyId` or optional `costUsd`.
     pub recent_requests: Vec<Value>,
 }
 
@@ -69,8 +68,7 @@ impl Default for UsageReader {
 impl UsageReader {
     /// Reader pointed at `NULLROUTER_STATE_ADDR`, or the default loopback port.
     pub fn from_env() -> Self {
-        let addr = std::env::var("NULLROUTER_STATE_ADDR")
-            .unwrap_or_else(|_| DEFAULT_STATE_ADDR.to_owned());
+        let addr = crate::console_logs::state_addr(|name| std::env::var(name).ok());
         Self::new(&addr)
     }
 
@@ -151,8 +149,12 @@ pub(crate) const fn poll_interval() -> Duration {
 
 #[cfg(test)]
 mod tests {
-    use super::{UsageFrame, connected_frame, sse_event};
-    use serde_json::json;
+    use std::net::TcpListener;
+
+    use actix_web::{App, HttpServer, web};
+    use serde_json::{Value, json};
+
+    use super::{UsageFrame, UsageReader, connected_frame, sse_event};
 
     #[test]
     fn offline_frame_marks_telemetry_unavailable() {
@@ -183,5 +185,56 @@ mod tests {
         assert!(value.get("recentRequests").is_some());
         // snake_case keys must not leak into the wire shape.
         assert!(value.get("live_telemetry").is_none());
+    }
+
+    #[actix_rt::test]
+    async fn usage_event_preserves_key_ids_and_optional_costs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let server = HttpServer::new(|| {
+            App::new()
+                .route(
+                    "/internal/v1/usage/stats",
+                    web::get().to(|| async {
+                        web::Json(json!({"requestsToday": 1, "tokensToday": 9, "costToday": null}))
+                    }),
+                )
+                .route(
+                    "/internal/v1/usage/records",
+                    web::get().to(|| async {
+                        web::Json(json!({"records": [
+                            {"apiKeyId": "key_today", "totalTokens": 9},
+                            {"apiKeyId": "key_yesterday", "totalTokens": 0, "costUsd": 0.0},
+                        ]}))
+                    }),
+                )
+        })
+        .workers(1)
+        .listen(listener)?
+        .run();
+        let handle = server.handle();
+        actix_web::rt::spawn(server);
+
+        let snapshot = UsageReader::new(&addr.to_string()).snapshot().await;
+        handle.stop(false).await;
+        let event = sse_event("usage", &snapshot);
+        let data = event
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .ok_or("missing SSE data")?;
+        let data: Value = serde_json::from_str(data)?;
+        assert_eq!(data.get("estimatedCost"), Some(&json!("")));
+        assert_eq!(
+            data.pointer("/recentRequests/0/apiKeyId"),
+            Some(&json!("key_today"))
+        );
+        assert!(data.pointer("/recentRequests/0/costUsd").is_none());
+        assert_eq!(
+            data.pointer("/recentRequests/1/apiKeyId"),
+            Some(&json!("key_yesterday"))
+        );
+        assert_eq!(data.pointer("/recentRequests/1/costUsd"), Some(&json!(0.0)));
+        Ok(())
     }
 }
