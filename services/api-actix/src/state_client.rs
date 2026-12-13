@@ -9,8 +9,6 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-/// Default loopback address of `nullrouter-state`.
-const DEFAULT_STATE_ADDR: &str = "127.0.0.1:20134";
 /// Dashboard reads must not hang the UI.
 const STATE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -261,8 +259,7 @@ impl Default for StateClient {
 impl StateClient {
     /// Client pointed at `NULLROUTER_STATE_ADDR`, or the default loopback port.
     pub fn from_env() -> Self {
-        let addr = std::env::var("NULLROUTER_STATE_ADDR")
-            .unwrap_or_else(|_| DEFAULT_STATE_ADDR.to_owned());
+        let addr = state_addr(|name| std::env::var(name).ok());
         Self::new(&addr)
     }
 
@@ -349,6 +346,10 @@ impl StateClient {
         let status = response.status().as_u16();
         let body = response.json::<Value>().await.ok()?;
         Some((status, body))
+    }
+
+    pub(crate) fn state_request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        self.client.request(method, format!("{}{path}", self.base))
     }
 
     /// The persisted settings, or `None` when state is unreachable.
@@ -677,4 +678,53 @@ pub(crate) fn urlencode(value: &str) -> String {
             }
         })
         .collect()
+}
+
+fn state_addr(get: impl Fn(&str) -> Option<String>) -> String {
+    get("NULLROUTER_STATE_ADDR")
+        .filter(|addr| !addr.trim().is_empty())
+        .unwrap_or_else(|| {
+            let base = get("NULLROUTER_BASE_PORT")
+                .and_then(|value| value.parse::<u16>().ok())
+                .or_else(|| {
+                    get("PORT")
+                        .or_else(|| get("NULLROUTER_API_PORT"))
+                        .and_then(|value| value.parse::<u16>().ok())
+                        .and_then(|port| port.checked_sub(1))
+                })
+                .unwrap_or(20128);
+            format!("127.0.0.1:{}", u32::from(base) + 6)
+        })
+}
+
+#[cfg(test)]
+mod state_endpoint_tests {
+    use super::state_addr;
+
+    #[test]
+    fn state_address_follows_stack_and_prefers_explicit_override() {
+        let settings = [
+            ("NULLROUTER_API_PORT", "40001"),
+            ("PORT", "40501"),
+            ("NULLROUTER_BASE_PORT", "41000"),
+            ("NULLROUTER_STATE_ADDR", "localhost:42000"),
+        ];
+        let expected = [
+            "127.0.0.1:20134",
+            "127.0.0.1:40006",
+            "127.0.0.1:40506",
+            "127.0.0.1:41006",
+            "localhost:42000",
+        ];
+        for (count, expected) in expected.into_iter().enumerate() {
+            let addr = state_addr(|key| {
+                settings
+                    .iter()
+                    .take(count)
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| (*v).to_owned())
+            });
+            assert_eq!(addr, expected);
+        }
+    }
 }

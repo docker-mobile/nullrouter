@@ -35,6 +35,7 @@ tracing.workspace = true
 tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
+nullrouter-state = { path = "../state-actix" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util"] }
 actix-rt.workspace = true

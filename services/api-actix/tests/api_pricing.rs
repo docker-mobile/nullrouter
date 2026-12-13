@@ -8,13 +8,14 @@ use actix_web::{
 };
 use serde_json::Value;
 
-use nullrouter_api::{AppConfig, RuntimeClient, StateClient, TunnelManager, configure};
+use nullrouter_api::{AppConfig, RuntimeClient, TunnelManager, configure};
+
+#[path = "support/pricing_state.rs"]
+mod pricing_state;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// A closed loopback port: usage reads fall back to the zeroed shape,
-/// so these parity tests need no state service.
-const UNREACHABLE_STATE_ADDR: &str = "127.0.0.1:1";
+const UNREACHABLE_RUNTIME_ADDR: &str = "127.0.0.1:1";
 
 const fn app_config() -> AppConfig {
     AppConfig::new("0.5.20")
@@ -28,11 +29,12 @@ struct ApiResponse {
 }
 
 async fn request(method: Method, uri: &str, body: &str) -> TestResult<ApiResponse> {
+    let state = pricing_state::PricingState::start(nullrouter_state::StateStore::memory())?;
     let app = test::init_service(
         App::new()
             .app_data(web::Data::new(app_config()))
-            .app_data(web::Data::new(StateClient::new(UNREACHABLE_STATE_ADDR)))
-            .app_data(web::Data::new(RuntimeClient::new(UNREACHABLE_STATE_ADDR)))
+            .app_data(web::Data::new(state.client()))
+            .app_data(web::Data::new(RuntimeClient::new(UNREACHABLE_RUNTIME_ADDR)))
             .app_data(web::Data::new(TunnelManager::new()))
             .configure(configure),
     )

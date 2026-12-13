@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
 
 use actix_web::{HttpResponse, http::StatusCode, web};
+use reqwest::Method;
 use serde::Serialize;
 
-use crate::{json_body, responses};
+use crate::{StateClient, responses};
 
 mod state;
 
-use state::{PricingStore, parse_pricing_update};
+use state::relay_pricing;
 
 #[derive(Debug, Serialize)]
 struct TagsResponse {
@@ -33,7 +34,6 @@ struct OllamaDetails {
 
 pub(super) fn configure(config: &mut web::ServiceConfig) {
     config
-        .app_data(web::Data::new(PricingStore::default()))
         .service(
             web::resource("/api/pricing")
                 .route(web::get().to(pricing))
@@ -44,60 +44,27 @@ pub(super) fn configure(config: &mut web::ServiceConfig) {
         .service(web::resource("/api/tags").route(web::get().to(tags)));
 }
 
-async fn pricing(store: web::Data<PricingStore>) -> HttpResponse {
-    let catalog = match store.merged() {
-        Ok(catalog) => catalog,
-        Err(_error) => return internal_error("Failed to fetch pricing"),
-    };
-    responses::json(StatusCode::OK, &catalog)
+async fn pricing(state: web::Data<StateClient>) -> HttpResponse {
+    relay_pricing(&state, Method::GET, &[], None).await
 }
 
-async fn update_pricing(store: web::Data<PricingStore>, body: web::Bytes) -> HttpResponse {
-    let value = match json_body::parse::<serde_json::Value>(&body) {
-        Ok(value) => value,
-        Err(response) => return response,
-    };
-    let update = match parse_pricing_update(value) {
-        Ok(update) => update,
-        Err(error) => {
-            return responses::json(
-                StatusCode::BAD_REQUEST,
-                &serde_json::json!({ "error": error }),
-            );
-        }
-    };
-    let user_pricing = match store.update(update) {
-        Ok(user_pricing) => user_pricing,
-        Err(_error) => return internal_error("Failed to update pricing"),
-    };
-    responses::json(StatusCode::OK, &user_pricing)
+async fn update_pricing(state: web::Data<StateClient>, body: web::Bytes) -> HttpResponse {
+    relay_pricing(&state, Method::PATCH, &[], Some(body)).await
 }
 
 async fn reset_pricing(
-    store: web::Data<PricingStore>,
+    state: web::Data<StateClient>,
     query: web::Query<BTreeMap<String, String>>,
 ) -> HttpResponse {
-    let provider = query
-        .get("provider")
-        .filter(|value| !value.is_empty())
-        .map(String::as_str);
-    let model = query
-        .get("model")
-        .filter(|value| !value.is_empty())
-        .map(String::as_str);
-    let catalog = match store.reset(provider, model) {
-        Ok(catalog) => catalog,
-        Err(_error) => return internal_error("Failed to reset pricing"),
-    };
-    responses::json(StatusCode::OK, &catalog)
+    let params: Vec<_> = ["provider", "model"]
+        .into_iter()
+        .filter_map(|key| query.get(key).map(|value| (key, value.as_str())))
+        .collect();
+    relay_pricing(&state, Method::DELETE, &params, None).await
 }
 
 async fn options() -> HttpResponse {
     responses::empty(StatusCode::NO_CONTENT)
-}
-
-fn internal_error(error: &'static str) -> HttpResponse {
-    responses::json(StatusCode::INTERNAL_SERVER_ERROR, &responses::error(error))
 }
 
 async fn tags() -> HttpResponse {
